@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Patina
+GenericName=File Manager
+GenericName[de]=Dateimanager
+Comment=Manage, search, tag and organize files
+Comment[de]=Dateien verwalten, suchen, taggen und ablegen
+Exec=patina %F
+Icon=patina
+StartupWMClass=patina
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+Keywords=files;folder;explorer;search;tags;archive;
+Keywords[de]=Dateien;Ordner;Explorer;Suche;Tags;Archiv;
+MimeType=inode/directory;application/zip;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/x-7z-compressed;application/vnd.rar;

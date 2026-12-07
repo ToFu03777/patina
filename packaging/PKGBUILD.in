@@ -1,0 +1,27 @@
+# Arch Linux / CachyOS / Manjaro / EndeavourOS
+pkgname=patina
+pkgver=@VER@
+pkgrel=1
+pkgdesc="@DESC@"
+arch=('x86_64')
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'libglvnd' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland' 'hicolor-icon-theme')
+optdepends=(
+    'libarchive: 7z, rar, iso, tar.xz, tar.zst (bsdtar)'
+    'poppler: PDF-Inhaltssuche und -Vorschau'
+    'ffmpegthumbnailer: Video-Vorschau'
+    'librsvg: SVG-Vorschau'
+    'bubblewrap: Werkzeuge für fremde Dateien abschirmen'
+    'udisks2: Laufwerke ein- und aushängen'
+    'avahi: Server im Netzwerk finden'
+    'kio-fuse: Mit Server verbinden (smb, sftp, ftp, webdav)'
+    'konsole: Terminal öffnen'
+    'xdg-utils: Dateien mit dem Standardprogramm öffnen'
+)
+options=('!strip' '!debug')
+source=("patina-$pkgver-x86_64-linux.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cp -a "$srcdir/patina-$pkgver-x86_64-linux/usr" "$pkgdir/"
+}
