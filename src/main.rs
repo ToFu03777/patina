@@ -240,6 +240,7 @@ enum Msg {
     Usage(PathBuf, u64, u64, Vec<(String, u64)>),
     Hash(PathBuf, Result<String, String>),
     Dups(Vec<Vec<PathBuf>>),
+    DiskUsage(PathBuf, Vec<(PathBuf, u64, bool)>),
     /// Vorschau fertig geladen: (Datei, Bild, Text, Bildabmessungen)
     Preview(PathBuf, Option<egui::ColorImage>, Option<String>, Option<(u32, u32)>),
     /// Archiv zum Ansehen entpackt: (Ordner mit Inhalt, Archiv)
@@ -311,6 +312,12 @@ enum Act {
     RunAction(usize),
     Properties,
     FindDups,
+    /// Speicherbelegung dieses Ordners anzeigen
+    Usage(PathBuf),
+    /// in die Ablage legen
+    Shelve(Vec<PathBuf>),
+    /// aus der Ablage nehmen (None = alle)
+    Unshelve(Option<PathBuf>),
     /// nach dem Wechseln diese Datei auswählen
     Select(PathBuf),
     /// Auswahl aus dem Papierkorb zurücklegen
@@ -406,6 +413,19 @@ struct Bulk {
     start: usize,
 }
 
+/// Speicherbelegung: Einträge eines Ordners nach Größe; None = wird berechnet
+struct Usage {
+    dir: PathBuf,
+    items: Option<Vec<(PathBuf, u64, bool)>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Usage {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed); // Fenster zu oder anderer Ordner: alte Rechnung abbrechen
+    }
+}
+
 /// Duplikat-Suche: None = läuft noch
 struct Dups {
     groups: Option<Vec<Vec<PathBuf>>>,
@@ -488,6 +508,11 @@ struct App {
     props: Option<Props>,
     bulk: Option<Bulk>,
     dups: Option<Dups>,
+    usage: Option<Usage>,
+    /// Ablage: Dateien zum Weiterziehen geparkt (nur für diese Sitzung)
+    shelf: Vec<PathBuf>,
+    /// Spaltenansicht: Inhalte der übrigen Spalten, kurz zwischengespeichert
+    col_cache: RefCell<HashMap<PathBuf, (Instant, Vec<Entry>)>>,
     split: Option<Split>,
     cmp: Option<Cmp>,
     /// "Öffnen mit"-Programme je Datei, solange das Menü offen ist
@@ -703,6 +728,9 @@ impl App {
             props: None,
             bulk: None,
             dups: None,
+            usage: None,
+            shelf: Vec::new(),
+            col_cache: RefCell::default(),
             split: None,
             cmp: None,
             open_with: RefCell::new(HashMap::new()),
@@ -1162,6 +1190,11 @@ impl App {
                 Msg::Hash(p, r) => {
                     if let Some(pr) = self.props.as_mut().filter(|pr| pr.path == p) {
                         (pr.hash, pr.hashing) = (Some(r), false);
+                    }
+                }
+                Msg::DiskUsage(dir, items) => {
+                    if let Some(u) = self.usage.as_mut().filter(|u| u.dir == dir) {
+                        u.items = Some(items);
                     }
                 }
                 Msg::Dups(groups) => {
@@ -1767,6 +1800,29 @@ impl App {
                 self.sel.clear();
                 self.sel.insert(p);
             }
+            Act::Usage(dir) => {
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                self.usage = Some(Usage { dir: dir.clone(), items: None, cancel: cancel.clone() });
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                thread::spawn(move || {
+                    let items = fsops::disk_usage(&dir, &cancel);
+                    if !cancel.load(Relaxed) {
+                        let _ = tx.send(Msg::DiskUsage(dir, items));
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            Act::Shelve(paths) => {
+                for p in paths {
+                    if !self.shelf.contains(&p) {
+                        self.shelf.push(p);
+                    }
+                }
+            }
+            Act::Unshelve(p) => match p {
+                Some(p) => self.shelf.retain(|x| *x != p),
+                None => self.shelf.clear(),
+            },
             Act::FindDups => {
                 let Some(d) = self.cur_dir() else { return };
                 self.dups = Some(Dups { groups: None, marked: HashSet::new() });
@@ -1810,6 +1866,8 @@ impl App {
             return;
         }
         let grid = self.look.view == View::Kacheln;
+        let miller = self.look.view == View::Spalten;
+        let into = matches!(self.selected()[..], [e] if e.is_dir);
         let step = if grid { self.cols.get().max(1) as isize } else { 1 };
         ctx.input(|i| {
             let cmd = i.modifiers.command;
@@ -1865,6 +1923,8 @@ impl App {
                 (!alt && k(Key::ArrowUp), Act::Move(-step)),
                 (!alt && grid && k(Key::ArrowRight), Act::Move(1)),
                 (!alt && grid && k(Key::ArrowLeft), Act::Move(-1)),
+                (!alt && miller && k(Key::ArrowLeft), Act::Up),
+                (!alt && miller && into && k(Key::ArrowRight), Act::OpenSel),
                 (k(Key::Escape) && !self.quick, Act::Deselect),
             ] {
                 if hit {
@@ -1940,7 +2000,7 @@ impl App {
                 egui::Frame::new().fill(pal().widget).corner_radius(R).inner_margin(2).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for (v, icon, tip) in
-                        [(View::Details, icons::TABLE, tr!("Details", "Details")), (View::Liste, icons::LIST_BULLETS, tr!("Liste", "List")), (View::Kacheln, icons::SQUARES_FOUR, tr!("Kacheln", "Icons"))]
+                        [(View::Spalten, icons::COLUMNS, tr!("Spalten", "Columns")), (View::Details, icons::TABLE, tr!("Details", "Details")), (View::Liste, icons::LIST_BULLETS, tr!("Liste", "List")), (View::Kacheln, icons::SQUARES_FOUR, tr!("Kacheln", "Icons"))]
                     {
                         if tool_button(ui, icon, self.look.view == v, true, tip).clicked() {
                             self.set_look(DirView { view: v, ..self.look });
@@ -2036,6 +2096,9 @@ impl App {
             ui.set_min_width(240.0);
             menu_item(ui, acts, icons::TABS, tr!("Neuer Tab", "New Tab"), tr!("Strg+T", "Ctrl+T"), Act::NewTab(None));
             menu_item(ui, acts, icons::FOLDER_PLUS, tr!("Neuer Ordner", "New Folder"), tr!("Strg+Umschalt+N", "Ctrl+Shift+N"), Act::NewFolder);
+            if let Some(d) = self.cur_dir() {
+                menu_item(ui, acts, icons::CHART_PIE, tr!("Speicherbelegung", "Disk usage"), "", Act::Usage(d));
+            }
             ui.separator();
             if ui.button(ic(icons::LIGHTNING, tr!("Automatisierungen …", "Automations …"))).clicked() {
                 rules = true;
@@ -2220,6 +2283,56 @@ impl App {
         }
     }
 
+    /// Ablage: Dateien hineinziehen, weiterstöbern, woanders (auch in andere Programme) wieder herausziehen
+    fn shelf_ui(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        self.shelf.retain(|p| p.symlink_metadata().is_ok()); // verschoben oder gelöscht
+        section(ui, tr!("Ablage", "Shelf"));
+        let top = ui.cursor().min;
+        if self.shelf.is_empty() {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            ui.painter().rect_stroke(rect.shrink(2.0), R, Stroke::new(1.0, pal().line), egui::StrokeKind::Inside);
+            let t = tr!("Dateien hierher ziehen", "Drag files here");
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(T_SMALL), pal().dim);
+        }
+        for p in &self.shelf {
+            let e = Entry::from_path(p.clone());
+            let (ico, col) = icon(&e);
+            let r = side_item(ui, false, ico, col, &e.name, None).interact(Sense::click_and_drag()).on_hover_text(p.display().to_string());
+            if r.dragged() {
+                r.dnd_set_drag_payload(DragPaths(vec![p.clone()]));
+            }
+            if r.clicked() {
+                if let Some(dir) = p.parent() {
+                    acts.push(Act::Go(Place::Dir(dir.to_path_buf())));
+                    acts.push(Act::Select(p.clone()));
+                }
+            }
+            r.context_menu(|ui| menu_item(ui, acts, icons::X, tr!("Aus der Ablage nehmen", "Remove from shelf"), "", Act::Unshelve(Some(p.clone()))));
+        }
+        if self.shelf.len() > 1 {
+            ui.horizontal(|ui| {
+                let all = ui.add(egui::Button::new(RichText::new(ic(icons::HAND_GRABBING, &trf!("Alle {} ziehen", "Drag all {}", self.shelf.len()))).size(T_SMALL)).frame_when_inactive(false).sense(Sense::click_and_drag()));
+                if all.dragged() {
+                    all.dnd_set_drag_payload(DragPaths(self.shelf.clone()));
+                }
+                if ui.add(egui::Button::new(RichText::new(tr!("Leeren", "Clear")).size(T_SMALL)).frame_when_inactive(false)).clicked() {
+                    acts.push(Act::Unshelve(None));
+                }
+            });
+        }
+        // die ganze Ablage ist Ziel (von Hand geprüft, damit die Zeilen klick- und ziehbar bleiben)
+        let rect = Rect::from_min_max(top, pos2(ui.max_rect().right(), ui.cursor().min.y));
+        if let Some(p) = egui::DragAndDrop::payload::<DragPaths>(ui.ctx()).filter(|_| ui.rect_contains_pointer(rect)) {
+            if p.0.iter().any(|x| !self.shelf.contains(x)) {
+                ui.painter().rect_stroke(rect, R, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+                if ui.input(|i| i.pointer.any_released()) {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                    acts.push(Act::Shelve(p.0.clone()));
+                }
+            }
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             section(ui, tr!("Orte", "Places"));
@@ -2238,6 +2351,7 @@ impl App {
             if r.clicked() {
                 acts.push(Act::Go(Place::Recent));
             }
+            self.shelf_ui(ui, acts);
             if !self.cfg.bookmarks.is_empty() {
                 section(ui, tr!("Lesezeichen", "Bookmarks"));
             }
@@ -2548,6 +2662,11 @@ impl App {
             acts.push(Act::Deselect);
         }
         bg.context_menu(|ui| self.bg_menu(ui, acts));
+        if self.look.view == View::Spalten && !self.searching() {
+            if let Some(dir) = self.cur_dir() {
+                return self.columns(ui, &dir, &bg, acts);
+            }
+        }
         if self.visible.is_empty() {
             let msg = if self.loading {
                 tr!("Lädt …", "Loading …")
@@ -2614,6 +2733,133 @@ impl App {
                     let copy = ui.input(|i| i.modifiers.command);
                     acts.push(Act::Drop(p.0.clone(), d, copy));
                 }
+            }
+        }
+    }
+
+    /// Inhalt eines anderen Ordners für die Spaltenansicht (Ordner zuerst, nach Name), 3 s zwischengespeichert
+    fn col_entries(&self, dir: &Path) -> Vec<Entry> {
+        let mut cache = self.col_cache.borrow_mut();
+        if let Some((t, v)) = cache.get(dir).filter(|(t, _)| t.elapsed() < Duration::from_secs(3)) {
+            let _ = t;
+            return v.clone();
+        }
+        let mut v = fsops::list_dir(dir, self.cfg.show_hidden).unwrap_or_default();
+        v.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+        cache.insert(dir.to_path_buf(), (Instant::now(), v.clone()));
+        v
+    }
+
+    /// Miller-Spalten wie im Finder: links die Ordner auf dem Weg hierher, in der Mitte der aktuelle
+    /// Ordner (volle Bedienung), rechts der Inhalt des markierten Unterordners
+    fn columns(&self, ui: &mut Ui, dir: &Path, bg: &Response, acts: &mut Vec<Act>) {
+        const W: f32 = 250.0;
+        let home = dirs::home_dir().filter(|h| dir.starts_with(h));
+        let mut chain: Vec<PathBuf> = dir.ancestors().take_while(|a| home.as_ref().is_none_or(|h| a.starts_with(h))).map(Path::to_path_buf).collect();
+        chain.reverse(); // [Wurzel bzw. ~, …, aktueller Ordner]
+        let next = match self.selected()[..] {
+            [e] if e.is_dir => Some(e.path.clone()),
+            _ => None,
+        };
+        let mods = ui.input(|i| i.modifiers);
+        let row_h = if self.cfg.compact { 24.0 } else { 28.0 };
+        let h = ui.available_height();
+        let line = |ui: &mut Ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(1.0, h), Sense::hover());
+            ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, pal().line));
+        };
+        // Spalte mit fremdem Ordner: Klick auf Ordner = dorthin, auf Datei = dorthin und markieren
+        let other = |ui: &mut Ui, d: &Path, on: Option<&Path>, acts: &mut Vec<Act>| {
+            let list = self.col_entries(d);
+            ui.allocate_ui_with_layout(vec2(W, h), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(W);
+                let mut sa = egui::ScrollArea::vertical().id_salt(("col", d)).auto_shrink([false; 2]);
+                // einmal zum Ordner auf dem Weg scrollen, danach scrollt der Nutzer selbst
+                let once = egui::Id::unique(("col-scrolled", d, on));
+                if let Some(i) = on.and_then(|o| list.iter().position(|e| e.path == o)).filter(|_| !ui.ctx().data(|m| m.get_temp::<bool>(once).is_some())) {
+                    ui.ctx().data_mut(|m| m.insert_temp(once, true));
+                    sa = sa.vertical_scroll_offset((i as f32 * row_h - h / 3.0).max(0.0));
+                }
+                sa.show_rows(ui, row_h, list.len(), |ui, range| {
+                    for e in &list[range] {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(W, row_h), Sense::click_and_drag());
+                        let hit = on == Some(e.path.as_path());
+                        let bgc = if hit { pal().accent.gamma_multiply(0.2) } else if resp.hovered() { tint(10) } else { Color32::TRANSPARENT };
+                        let p = ui.painter_at(rect);
+                        p.rect_filled(rect.shrink2(vec2(4.0, 1.0)), R, bgc);
+                        let (ic, col) = icon(e);
+                        let y = rect.center().y;
+                        p.text(pos2(rect.left() + 20.0, y), Align2::CENTER_CENTER, ic, fill_font(18.0), col);
+                        let f = FontId::proportional(T_BODY);
+                        p.text(pos2(rect.left() + 36.0, y), Align2::LEFT_CENTER, elide(&p, &e.name, &f, W - 60.0), f, pal().text);
+                        if e.is_dir {
+                            p.text(pos2(rect.right() - 12.0, y), Align2::RIGHT_CENTER, icons::CARET_RIGHT, FontId::proportional(T_SMALL), pal().dim);
+                            self.drop_target(ui, &resp, rect, &e.path, acts);
+                        }
+                        if resp.dragged() {
+                            resp.dnd_set_drag_payload(DragPaths(vec![e.path.clone()]));
+                        }
+                        if resp.clicked() {
+                            if e.is_dir {
+                                acts.push(Act::Go(Place::Dir(e.path.clone())));
+                            } else {
+                                acts.push(Act::Go(Place::Dir(d.to_path_buf())));
+                                acts.push(Act::Select(e.path.clone()));
+                            }
+                        } else if resp.double_clicked() && !e.is_dir {
+                            acts.push(Act::Open(e.path.clone(), false));
+                        }
+                    }
+                });
+            });
+            line(ui);
+        };
+        let list = self.shown();
+        egui::ScrollArea::horizontal().id_salt("miller").stick_to_right(true).auto_shrink([false; 2]).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for w in chain.windows(2) {
+                    other(ui, &w[0], Some(&w[1]), acts);
+                }
+                // aktueller Ordner: wie die Listenansicht
+                ui.allocate_ui_with_layout(vec2(W, h), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(W);
+                    let mut sa = egui::ScrollArea::vertical().id_salt(("col-cur", dir)).auto_shrink([false; 2]);
+                    if let Some(i) = self.scroll_to {
+                        let (off, vh) = self.scroll.get();
+                        let y = i as f32 * row_h;
+                        let new = if y < off { y } else if y + row_h > off + vh { y + row_h - vh } else { off };
+                        sa = sa.vertical_scroll_offset(new.max(0.0));
+                    }
+                    let out = sa.show_rows(ui, row_h, self.visible.len(), |ui, range| {
+                        for i in range {
+                            let e = &list[self.visible[i]];
+                            let (rect, resp) = ui.allocate_exact_size(vec2(W, row_h), Sense::click_and_drag());
+                            if ui.is_rect_visible(rect) {
+                                self.paint_row(ui, rect, &resp, e, false, i);
+                                if e.is_dir {
+                                    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, icons::CARET_RIGHT, FontId::proportional(T_SMALL), pal().dim);
+                                }
+                            }
+                            self.row_input(ui, &resp, i, e, mods, acts);
+                        }
+                    });
+                    self.scroll.set((out.state.clamped_offset().y, out.inner_rect.height()));
+                    if self.visible.is_empty() {
+                        ui.label(RichText::new(tr!("Leer", "Empty")).color(pal().dim));
+                    }
+                });
+                line(ui);
+                if let Some(n) = &next {
+                    other(ui, n, None, acts);
+                }
+            });
+        });
+        // Ablegen auf freie Fläche = in den aktuellen Ordner
+        if !acts.iter().any(|a| matches!(a, Act::Drop(..))) {
+            if let Some(p) = bg.dnd_release_payload::<DragPaths>() {
+                let copy = ui.input(|i| i.modifiers.command);
+                acts.push(Act::Drop(p.0.clone(), dir.to_path_buf(), copy));
             }
         }
     }
@@ -2892,6 +3138,7 @@ impl App {
             menu_item(ui, acts, icons::STAR, tr!("Ordner als Lesezeichen", "Bookmark folder"), "", Act::Bookmark(d.clone()));
             menu_item(ui, acts, icons::FUNNEL, tr!("Filtern", "Filter"), tr!("Strg+I", "Ctrl+I"), Act::ToggleFilter);
             menu_item(ui, acts, icons::COPY_SIMPLE, tr!("Duplikate suchen", "Find duplicates"), "", Act::FindDups);
+            menu_item(ui, acts, icons::CHART_PIE, tr!("Speicherbelegung", "Disk usage"), "", Act::Usage(d.clone()));
             if self.split_dir().is_some() {
                 menu_item(ui, acts, icons::SCALES, tr!("Mit anderer Hälfte vergleichen", "Compare with other side"), "", Act::Compare);
             }
@@ -3559,6 +3806,79 @@ impl App {
         }
     }
 
+    /// Was belegt den Platz? Ordner anklicken = hineinschauen, wie Filelight/Baobab als Liste
+    fn usage_window(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        let Some(u) = &mut self.usage else { return };
+        let mut open = true;
+        let mut trash = None;
+        egui::Window::new(tr!("Speicherbelegung", "Disk usage")).open(&mut open).default_width(560.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let up = u.dir.parent().map(Path::to_path_buf);
+                if tool_button(ui, icons::ARROW_UP, false, up.is_some(), tr!("Übergeordneter Ordner", "Parent folder")).clicked() {
+                    acts.extend(up.map(Act::Usage));
+                }
+                ui.add(egui::Label::new(RichText::new(u.dir.display().to_string()).strong()).truncate());
+            });
+            let Some(items) = &u.items else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr!("Größen werden berechnet …", "Calculating sizes …"));
+                });
+                return;
+            };
+            let total: u64 = items.iter().map(|i| i.1).sum();
+            ui.label(RichText::new(trf!("{} in {} Einträgen", "{} in {} entries", fmt_size(total), items.len())).color(pal().dim));
+            ui.separator();
+            let max = items.first().map_or(1, |i| i.1.max(1));
+            egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
+                for (p, n, is_dir) in items.iter().take(300) {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                    let paint = ui.painter_at(rect);
+                    if resp.hovered() {
+                        paint.rect_filled(rect, R, tint(10));
+                    }
+                    // Balken relativ zum größten Eintrag, Anteil am Ganzen als Zahl
+                    let bar = Rect::from_min_size(rect.left_top() + vec2(4.0, 25.0), vec2((rect.width() - 8.0) * (*n as f32 / max as f32), 3.0));
+                    paint.rect_filled(bar, 1.5, pal().accent);
+                    let y = rect.top() + 13.0;
+                    let ico = if *is_dir { icons::FOLDER } else { icons::FILE };
+                    paint.text(pos2(rect.left() + 14.0, y), Align2::CENTER_CENTER, ico, FontId::proportional(ICON), pal().dim);
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    let f = FontId::proportional(T_BODY);
+                    paint.text(pos2(rect.left() + 30.0, y), Align2::LEFT_CENTER, elide(&paint, &name, &f, rect.width() - 200.0), f, pal().text);
+                    let pct = if total > 0 { *n as f64 * 100.0 / total as f64 } else { 0.0 };
+                    let label = format!("{}   {pct:.0} %", fmt_size(*n));
+                    paint.text(pos2(rect.right() - 36.0, y), Align2::RIGHT_CENTER, label, FontId::proportional(T_SMALL), pal().dim);
+                    // Papierkorb-Knopf am Zeilenende
+                    let tr = Rect::from_center_size(pos2(rect.right() - 16.0, y), vec2(24.0, 24.0));
+                    let tresp = ui.interact(tr, ui.scope_id().with(("usage-trash", p)), Sense::click()).on_hover_text(tr!("In den Papierkorb", "Move to trash"));
+                    let tcol = if tresp.hovered() { pal().danger() } else { pal().dim };
+                    paint.text(tr.center(), Align2::CENTER_CENTER, icons::TRASH, FontId::proportional(ICON), tcol);
+                    if tresp.clicked() {
+                        trash = Some(p.clone());
+                    } else if resp.clicked() && *is_dir {
+                        acts.push(Act::Usage(p.clone()));
+                    }
+                    if resp.hovered() {
+                        resp.on_hover_text(if *is_dir { tr!("Klicken: hineinschauen", "Click: look inside") } else { tr!("Datei", "File") });
+                    }
+                }
+            });
+            ui.separator();
+            if ui.button(ic(icons::FOLDER_OPEN, tr!("Ordner öffnen", "Open folder"))).clicked() {
+                acts.push(Act::Go(Place::Dir(u.dir.clone())));
+            }
+        });
+        if let Some(p) = trash {
+            if let Some(items) = &mut u.items {
+                items.retain(|i| i.0 != p);
+            }
+            self.spawn_op(tr!("Papierkorb", "Trash"), move || fsops::trash(vec![p]));
+        } else if !open {
+            self.usage = None;
+        }
+    }
+
     /// die nicht aktive Hälfte: einfache Liste; Klick macht sie zur aktiven
     fn split_ui(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let Some(s) = &self.split else { return };
@@ -4085,6 +4405,7 @@ impl eframe::App for App {
         self.props_window(ctx);
         self.bulk_window(ctx);
         self.dups_window(ctx, &mut acts);
+        self.usage_window(ctx, &mut acts);
         self.cmp_window(ctx, &mut acts);
         self.rules_window(ctx);
         self.settings_window(ctx);

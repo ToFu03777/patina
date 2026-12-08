@@ -138,6 +138,8 @@ pub enum View {
     Details,
     Liste,
     Kacheln,
+    /// Miller-Spalten: übergeordnete Ordner links, Inhalt des markierten Ordners rechts
+    Spalten,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]

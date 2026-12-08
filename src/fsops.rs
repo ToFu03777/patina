@@ -610,6 +610,56 @@ pub fn sha256(p: &Path) -> Result<String, String> {
 }
 
 /// Gruppen gleicher Dateien unter `dir` (gleiche Größe, dann gleicher Inhalt); leere Dateien zählen nicht
+/// Belegter Platz je Eintrag von `dir` (rekursiv, nur dieses Laufwerk, auch versteckte), größte zuerst.
+/// (Pfad, Bytes auf der Platte, ist Ordner)
+// shortcut: Hardlinks zählen mehrfach (wie `du -l`); für die Frage "was ist groß" reicht das
+pub fn disk_usage(dir: &Path, cancel: &AtomicBool) -> Vec<(PathBuf, u64, bool)> {
+    use std::{collections::HashMap, os::unix::fs::MetadataExt, sync::Mutex};
+    let totals: Mutex<HashMap<PathBuf, u64>> = Mutex::default();
+    /// Summen pro Walker-Thread, beim Ende des Threads zusammengeführt (kein Lock pro Datei)
+    struct Local<'a>(HashMap<PathBuf, u64>, &'a Mutex<HashMap<PathBuf, u64>>);
+    impl Drop for Local<'_> {
+        fn drop(&mut self) {
+            let mut t = self.1.lock().unwrap();
+            for (k, v) in self.0.drain() {
+                *t.entry(k).or_default() += v;
+            }
+        }
+    }
+    ignore::WalkBuilder::new(dir)
+        .standard_filters(false)
+        .same_file_system(true)
+        .build_parallel()
+        .run(|| {
+            let mut local = Local(HashMap::new(), &totals);
+            Box::new(move |res| {
+                if cancel.load(Relaxed) {
+                    return ignore::WalkState::Quit;
+                }
+                let Ok(e) = res else { return ignore::WalkState::Continue };
+                let (Some(top), Ok(m)) = (e.path().strip_prefix(dir).ok().and_then(|r| r.iter().next()), e.metadata()) else {
+                    return ignore::WalkState::Continue;
+                };
+                *local.0.entry(dir.join(top)).or_default() += m.blocks() * 512;
+                ignore::WalkState::Continue
+            })
+        });
+    let totals = totals.into_inner().unwrap();
+    let mut v: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let p = e.path();
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            (totals.get(&p).copied().unwrap_or(0), p, is_dir)
+        })
+        .map(|(n, p, d)| (p, n, d))
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v
+}
+
 pub fn duplicates(dir: &Path, hidden: bool) -> Vec<Vec<PathBuf>> {
     use std::{collections::HashMap, hash::Hasher, io::Read};
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
@@ -1274,6 +1324,18 @@ mod tests {
         let o = run_rules(&[rule]);
         assert_eq!(o.moved.len(), 1);
         assert!(dst.join("r.pdf").exists() && src.join("l.pdf.part").exists());
+    }
+
+    #[test]
+    fn usage_sums_subtrees() {
+        let d = tmp("usage");
+        fs::create_dir_all(d.join("big/sub")).unwrap();
+        fs::write(d.join("big/sub/a"), vec![1u8; 200_000]).unwrap();
+        fs::write(d.join("small"), vec![1u8; 10]).unwrap();
+        let u = disk_usage(&d, &AtomicBool::new(false));
+        assert_eq!(u.iter().map(|x| x.0.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["big", "small"]);
+        assert!(u[0].1 >= 200_000 && u[0].2 && !u[1].2);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
