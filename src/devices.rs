@@ -109,7 +109,7 @@ pub fn drives() -> Vec<Device> {
             } else if let Some(m) = mount.as_ref().and_then(|m| m.file_name()) {
                 m.to_string_lossy().into_owned()
             } else {
-                format!("{} Laufwerk", crate::fmt_size(b.size.unwrap_or(0)))
+                trf!("{} Laufwerk", "{} drive", crate::fmt_size(b.size.unwrap_or(0)))
             };
             let space = mount.as_deref().and_then(space_timeout);
             Some(Device { name, icon: if removable { crate::icons::USB } else { crate::icons::HARD_DRIVE }, mount, dev: Some(b.path), space, removable })
@@ -215,7 +215,7 @@ pub fn unmount(dev: &str) -> Result<(), String> {
 pub fn mount_url(url: &str) -> Result<PathBuf, String> {
     let ok = ["smb://", "sftp://", "ftp://", "webdav://", "webdavs://", "nfs://", "fish://"].iter().any(|s| url.starts_with(s));
     if !ok || url.chars().any(char::is_control) {
-        return Err("Adresse muss mit smb://, sftp://, ftp://, webdav:// oder nfs:// beginnen".into());
+        return Err(tr!("Adresse muss mit smb://, sftp://, ftp://, webdav:// oder nfs:// beginnen", "Address must start with smb://, sftp://, ftp://, webdav:// or nfs://").into());
     }
     let out = run_output(
         Command::new("busctl").args(["--user", "--timeout=180", "call", "org.kde.KIOFuse", "/org/kde/KIOFuse", "org.kde.KIOFuse.VFS", "mountUrl", "s", url]),

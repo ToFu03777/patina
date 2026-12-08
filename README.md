@@ -64,6 +64,8 @@ Der **Papierkorb** steht unter Orte: Rechtsklick → Wiederherstellen, Entf lös
 In der Seitenleiste stehen unter **Geräte** alle Laufwerke mit freiem Platz. Nicht eingehängte Laufwerke sind ausgegraut und werden per Klick eingehängt (`udisksctl`, fragt bei Bedarf nach dem Passwort). Per Rechtsklick kannst du sie aushängen.
 Unter **Netzwerk** stehen eingehängte Freigaben (SMB, NFS, SSHFS …) und im Netz gefundene Server (avahi). „Mit Server verbinden“ bindet `smb://`, `sftp://`, `ftp://`, `webdav://` oder `nfs://` über KDEs kio-fuse als Ordner ein. Anmeldedaten fragt KDE ab.
 
+**Sprache:** Deutsch oder Englisch, standardmäßig nach der Systemsprache; umstellen unter Einstellungen → Sprache. / *Patina speaks German and English; it follows the system language by default (Settings → Language).*
+
 In den **Einstellungen** (Hauptmenü ☰ oben rechts oder Strg+,) wählst du eines von 8 Farbschemata (Graphit, Patina, Nord, Dracula, Mitternacht, Wald, Hell, Papier), eine eigene Akzentfarbe, die Größe der Oberfläche, kompakte Zeilen, Vorschaubilder an/aus, die Rückfrage beim Papierkorb, den Startordner und das Terminal. Dort lässt sich auch der Cache leeren. Strg+Plus/Minus ändert die Größe ebenfalls und wird gespeichert.
 
 Externe Werkzeuge (unter Arch/KDE vorhanden): `lsblk`/`udisksctl` (Geräte), `avahi-browse` und kio-fuse (Netzwerk), `bsdtar` (alle Formate außer ZIP/tar.gz), `pdftotext`/`pdftoppm` (PDF-Suche und

@@ -176,9 +176,9 @@ impl Action {
     pub const ALL: [Action; 3] = [Action::Verschieben, Action::Kopieren, Action::Markieren];
     pub fn label(self) -> &'static str {
         match self {
-            Action::Verschieben => "Verschieben nach",
-            Action::Kopieren => "Kopieren nach",
-            Action::Markieren => "Tag setzen",
+            Action::Verschieben => tr!("Verschieben nach", "Move to"),
+            Action::Kopieren => tr!("Kopieren nach", "Copy to"),
+            Action::Markieren => tr!("Tag setzen", "Set tag"),
         }
     }
 }
@@ -287,10 +287,10 @@ impl Theme {
             Theme::Patina => "Patina",
             Theme::Nord => "Nord",
             Theme::Dracula => "Dracula",
-            Theme::Mitternacht => "Mitternacht",
-            Theme::Wald => "Wald",
-            Theme::Hell => "Hell",
-            Theme::Papier => "Papier",
+            Theme::Mitternacht => tr!("Mitternacht", "Midnight"),
+            Theme::Wald => tr!("Wald", "Forest"),
+            Theme::Hell => tr!("Hell", "Light"),
+            Theme::Papier => tr!("Papier", "Paper"),
         }
     }
     pub fn palette(self) -> Palette {
@@ -341,6 +341,8 @@ pub struct Config {
     pub terminal: String,
     /// zuletzt verbundene Netzwerk-Adressen (smb://…, sftp://…)
     pub servers: Vec<String>,
+    /// Sprache: "de", "en" oder leer = Systemsprache
+    pub lang: String,
 }
 
 impl Config {
@@ -374,6 +376,7 @@ impl Default for Config {
             actions: vec![UserAction { name: "Größe der Auswahl (du)".into(), command: "konsole --hold -e du -sh %f".into() }],
             start_dir: String::new(),
             terminal: String::new(),
+            lang: String::new(),
             servers: vec![],
             rules: vec![Rule {
                 name: "PDFs aus Downloads einsortieren".into(),

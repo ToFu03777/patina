@@ -54,7 +54,7 @@ fn parse(text: &str, mime: &str) -> Option<DesktopApp> {
         let Some((k, v)) = l.split_once('=').filter(|_| in_entry) else { continue };
         match k.trim() {
             "Name" => name = Some(v.trim().to_string()),
-            "Name[de]" => name_de = Some(v.trim().to_string()),
+            "Name[de]" if !crate::i18n::en() => name_de = Some(v.trim().to_string()),
             "Exec" => exec = Some(v.trim().to_string()),
             "MimeType" => ok = v.split(';').any(|m| m.trim() == mime),
             "Hidden" if v.trim() == "true" => return None,
@@ -112,7 +112,7 @@ pub fn launch(exec: &str, files: &[PathBuf]) -> io::Result<()> {
     if !used {
         args.extend(files.iter().map(|f| f.clone().into_os_string()));
     }
-    let (prog, rest) = args.split_first().ok_or_else(|| io::Error::other("leere Exec-Zeile"))?;
+    let (prog, rest) = args.split_first().ok_or_else(|| io::Error::other(tr!("leere Exec-Zeile", "empty Exec line")))?;
     fsops::spawn_detached(Command::new(prog).args(rest))
 }
 

@@ -7,7 +7,8 @@ edition = "2021"
 description = "Schneller Dateimanager mit Tags, Inhaltssuche, Vorschaubildern und Automatisierungen"
 
 [dependencies]
-eframe = "0.37"
+# glow statt wgpu: wgpu (Vulkan) flackert unter Wayland beim Größeziehen
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ignore = "0.4"
@@ -19,6 +20,10 @@ dirs = "7"
 open = "5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
 libc = "0.2"
+# Ziehen in andere Programme: eigene Wayland-Schlange auf winits Verbindung (stecken ohnehin in winit)
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
 arboard = { version = "3.7", default-features = false }
 
 [profile.release]

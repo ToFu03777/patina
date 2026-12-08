@@ -1,4 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[macro_use]
+mod i18n;
+mod dnd;
 mod apps;
 mod devices;
 mod docs;
@@ -92,6 +95,8 @@ fn main() -> eframe::Result {
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([700.0, 400.0])
             .with_title("Patina")
+            .with_decorations(false) // eigene Titelleiste: die Werkzeugleiste trägt die Fensterknöpfe
+            .with_transparent(true) // für die abgerundeten Fensterecken
             .with_app_id("patina")
             .with_icon(icon),
         // Strg+C/X/V als Tasten bekommen: egui meldet Strg+V sonst nur, wenn Text in der Zwischenablage liegt
@@ -122,16 +127,30 @@ enum Cat {
     Sonstige,
 }
 
-const CATS: [(Cat, &str, &str); 8] = [
-    (Cat::Alle, "", "Alle"),
-    (Cat::Ordner, icons::FOLDER, "Ordner"),
-    (Cat::Bilder, icons::IMAGE, "Bilder"),
-    (Cat::Dokumente, icons::FILE_TEXT, "Dokumente"),
-    (Cat::Audio, icons::MUSIC_NOTE, "Audio"),
-    (Cat::Video, icons::FILM_STRIP, "Video"),
-    (Cat::Archive, icons::FILE_ZIP, "Archive"),
-    (Cat::Code, icons::FILE_CODE, "Code"),
+const CATS: [(Cat, &str); 8] = [
+    (Cat::Alle, ""),
+    (Cat::Ordner, icons::FOLDER),
+    (Cat::Bilder, icons::IMAGE),
+    (Cat::Dokumente, icons::FILE_TEXT),
+    (Cat::Audio, icons::MUSIC_NOTE),
+    (Cat::Video, icons::FILM_STRIP),
+    (Cat::Archive, icons::FILE_ZIP),
+    (Cat::Code, icons::FILE_CODE),
 ];
+
+fn cat_name(c: Cat) -> &'static str {
+    match c {
+        Cat::Alle => tr!("Alle", "All"),
+        Cat::Ordner => tr!("Ordner", "Folders"),
+        Cat::Bilder => tr!("Bilder", "Images"),
+        Cat::Dokumente => tr!("Dokumente", "Documents"),
+        Cat::Audio => "Audio",
+        Cat::Video => "Video",
+        Cat::Archive => tr!("Archive", "Archives"),
+        Cat::Code => "Code",
+        Cat::Sonstige => tr!("Sonstige", "Other"),
+    }
+}
 
 fn cat_of(e: &Entry) -> Cat {
     if e.is_dir {
@@ -176,7 +195,11 @@ fn fmt_size(b: u64) -> String {
         ..1_099_511_627_776 => format!("{:.1} GB", f / 1_073_741_824.0),
         _ => format!("{:.1} TB", f / 1_099_511_627_776.0),
     };
-    s.replace('.', ",")
+    if i18n::en() {
+        s
+    } else {
+        s.replace('.', ",")
+    }
 }
 
 /// Unix-Rechte als "rwxr-x---"
@@ -192,7 +215,12 @@ fn fmt_time(t: Option<SystemTime>) -> String {
     if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
         return String::new();
     }
-    format!("{:02}.{:02}.{} {:02}:{:02}", tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900, tm.tm_hour, tm.tm_min)
+    let (y, mo, d, h, mi) = (tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+    if i18n::en() {
+        format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}") // ISO: eindeutig für alle englischsprachigen Länder
+    } else {
+        format!("{d:02}.{mo:02}.{y} {h:02}:{mi:02}")
+    }
 }
 
 enum Msg {
@@ -334,7 +362,7 @@ fn place_title(p: &Place) -> String {
     match p {
         Place::Dir(d) => d.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
         Place::Tag(t) => format!("{} {t}", icons::TAG),
-        Place::Recent => "Zuletzt benutzt".into(),
+        Place::Recent => tr!("Zuletzt benutzt", "Recent").into(),
     }
 }
 
@@ -503,6 +531,8 @@ struct App {
     zoom_expect: Option<f32>,
     /// zuletzt gesetzter Fenstertitel
     win_title: String,
+    /// Ziehen in andere Programme (nur unter Wayland)
+    dnd: Option<dnd::Dnd>,
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -594,13 +624,13 @@ fn apply_theme(ctx: &egui::Context, cfg: &Config) -> f32 {
 fn places() -> Vec<(&'static str, String, PathBuf)> {
     let mut v = Vec::new();
     let named = [
-        (icons::HOUSE, "Persönlich", dirs::home_dir()),
-        (icons::DESKTOP, "Schreibtisch", dirs::desktop_dir()),
-        (icons::FILE_TEXT, "Dokumente", dirs::document_dir()),
-        (icons::DOWNLOAD_SIMPLE, "Downloads", dirs::download_dir()),
-        (icons::IMAGE, "Bilder", dirs::picture_dir()),
-        (icons::MUSIC_NOTE, "Musik", dirs::audio_dir()),
-        (icons::FILM_STRIP, "Videos", dirs::video_dir()),
+        (icons::HOUSE, tr!("Persönlich", "Home"), dirs::home_dir()),
+        (icons::DESKTOP, tr!("Schreibtisch", "Desktop"), dirs::desktop_dir()),
+        (icons::FILE_TEXT, tr!("Dokumente", "Documents"), dirs::document_dir()),
+        (icons::DOWNLOAD_SIMPLE, tr!("Downloads", "Downloads"), dirs::download_dir()),
+        (icons::IMAGE, tr!("Bilder", "Pictures"), dirs::picture_dir()),
+        (icons::MUSIC_NOTE, tr!("Musik", "Music"), dirs::audio_dir()),
+        (icons::FILM_STRIP, tr!("Videos", "Videos"), dirs::video_dir()),
     ];
     for (i, n, p) in named {
         if let Some(p) = p.filter(|p| p.is_dir()) {
@@ -608,7 +638,7 @@ fn places() -> Vec<(&'static str, String, PathBuf)> {
         }
     }
     if let Some(t) = fsops::trash_dir().filter(|t| fs::create_dir_all(t).is_ok()) {
-        v.push((icons::TRASH, "Papierkorb".into(), t));
+        v.push((icons::TRASH, tr!("Papierkorb", "Trash").into(), t));
     }
     v
 }
@@ -616,6 +646,7 @@ fn places() -> Vec<(&'static str, String, PathBuf)> {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         let cfg: Config = store::load("config.json");
+        i18n::set(&cfg.lang);
         setup_fonts(&cc.egui_ctx);
         let zoom = apply_theme(&cc.egui_ctx, &cfg);
         let (tx, rx) = mpsc::channel();
@@ -627,6 +658,7 @@ impl App {
             .filter(|p| p.is_dir())
             .unwrap_or(home);
         let mut app = App {
+            dnd: dnd::init(cc),
             ctx: cc.egui_ctx.clone(),
             cfg,
             tags: {
@@ -723,9 +755,9 @@ impl App {
     fn paste_to(&mut self, srcs: Vec<PathBuf>, dir: PathBuf, cut: bool) {
         if Some(&dir) == fsops::trash_dir().as_ref() {
             if cut {
-                self.spawn_op("Papierkorb", move || fsops::trash(srcs));
+                self.spawn_op(tr!("Papierkorb", "Trash"), move || fsops::trash(srcs));
             } else {
-                self.status = "In den Papierkorb kann man nur verschieben".into();
+                self.status = tr!("In den Papierkorb kann man nur verschieben", "You can only move things to the trash").into();
             }
             return;
         }
@@ -744,7 +776,7 @@ impl App {
     fn start_paste(&mut self, srcs: Vec<PathBuf>, dir: PathBuf, cut: bool, mode: fsops::OnConflict) {
         let pr = Arc::new(fsops::Progress::default());
         self.ops.push(pr.clone());
-        let label = if cut { "Verschieben" } else { "Kopieren" };
+        let label = if cut { tr!("Verschieben", "Moving") } else { tr!("Kopieren", "Copy") };
         self.spawn_op(label, move || fsops::paste(srcs, dir, cut, mode, &pr));
     }
 
@@ -1015,7 +1047,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let d = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-                .unwrap_or_else(|_| fsops::Done { msg: "⚠ Interner Fehler".into(), ..Default::default() });
+                .unwrap_or_else(|_| fsops::Done { msg: tr!("⚠ Interner Fehler", "⚠ Internal error").into(), ..Default::default() });
             let _ = tx.send(Msg::Done(d));
             ctx.request_repaint();
         });
@@ -1037,13 +1069,13 @@ impl App {
 
     fn save_cfg(&mut self) {
         if let Err(e) = store::save("config.json", &self.cfg) {
-            self.status = format!("⚠ Einstellungen nicht gespeichert: {e}");
+            self.status = trf!("⚠ Einstellungen nicht gespeichert: {e}", "⚠ Settings not saved: {e}");
         }
     }
 
     fn save_tags(&mut self) {
         if let Err(e) = store::save("tags.json", &self.tags) {
-            self.status = format!("⚠ Tags nicht gespeichert: {e}");
+            self.status = trf!("⚠ Tags nicht gespeichert: {e}", "⚠ Tags not saved: {e}");
         }
     }
 
@@ -1110,7 +1142,7 @@ impl App {
                     self.busy = self.busy.saturating_sub(1);
                     self.dev_scan = None;
                     self.status = match r {
-                        Ok(()) => "Ausgehängt – das Laufwerk kann entfernt werden".into(),
+                        Ok(()) => tr!("Ausgehängt – das Laufwerk kann entfernt werden", "Unmounted – the drive can be removed").into(),
                         Err(e) => format!("⚠ {e}"),
                     };
                 }
@@ -1191,9 +1223,9 @@ impl App {
                     if n > 0 || manual || !o.errors.is_empty() {
                         self.status = match o.errors.first() {
                             Some(e) => format!("⚠ Automatisierung: {e}"),
-                            None if n == 0 => "Automatisierung: keine passenden Dateien".into(),
-                            None => format!(
-                                "Automatisierung: {} verschoben, {} kopiert, {} markiert",
+                            None if n == 0 => tr!("Automatisierung: keine passenden Dateien", "Automation: no matching files").into(),
+                            None => trf!(
+                                "Automatisierung: {} verschoben, {} kopiert, {} markiert", "Automation: {} moved, {} copied, {} tagged",
                                 o.moved.len(),
                                 o.copied,
                                 tagged
@@ -1293,15 +1325,15 @@ impl App {
         } else if fsops::is_archive(&name) && !name.ends_with(".iso") {
             // Archive wie Ordner ansehen (ISO-Abbilder öffnet weiter das System, meist zum Einhängen)
             self.busy += 1;
-            self.status = "Archiv öffnen …".into();
+            self.status = tr!("Archiv öffnen …", "Opening archive …").into();
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             thread::spawn(move || {
-                let r = fsops::browse(&p).map(|d| (d, p)).map_err(|e| format!("Archiv öffnen fehlgeschlagen: {e}"));
+                let r = fsops::browse(&p).map(|d| (d, p)).map_err(|e| trf!("Archiv öffnen fehlgeschlagen: {e}", "Opening archive failed: {e}"));
                 let _ = tx.send(Msg::Browsed(r));
                 ctx.request_repaint();
             });
         } else if let Err(e) = fsops::open_path(&p) {
-            self.status = format!("⚠ Öffnen fehlgeschlagen: {e}");
+            self.status = trf!("⚠ Öffnen fehlgeschlagen: {e}", "⚠ Opening failed: {e}");
         }
     }
 
@@ -1362,11 +1394,11 @@ impl App {
                     if let Some(c) = self.sysclip() {
                         let _ = c.set().file_list(&paths);
                     }
-                    self.status = format!(
-                        "{} Element(e) {}",
-                        self.clipboard.len(),
-                        if self.cut { "ausgeschnitten" } else { "kopiert" }
-                    );
+                    let n = self.clipboard.len();
+                    self.status = match self.cut {
+                        true => trf!("{n} Element(e) ausgeschnitten", "{n} item(s) cut"),
+                        false => trf!("{n} Element(e) kopiert", "{n} item(s) copied"),
+                    };
                 }
             }
             Act::Paste => {
@@ -1387,8 +1419,8 @@ impl App {
                         }
                         self.paste_to(srcs, dir, cut);
                     }
-                    Some(_) => self.status = "Keine Dateien in der Zwischenablage".into(),
-                    None => self.status = "Einfügen geht nur in einem Ordner".into(),
+                    Some(_) => self.status = tr!("Keine Dateien in der Zwischenablage", "No files on the clipboard").into(),
+                    None => self.status = tr!("Einfügen geht nur in einem Ordner", "You can only paste into a folder").into(),
                 }
             },
             Act::Trash | Act::Delete => {
@@ -1397,7 +1429,7 @@ impl App {
                 if p.is_empty() {
                 } else if !is_delete && !self.cfg.confirm_trash {
                     self.sel.clear();
-                    self.spawn_op("Papierkorb", move || fsops::trash(p));
+                    self.spawn_op(tr!("Papierkorb", "Trash"), move || fsops::trash(p));
                 } else {
                     let kind = if is_delete { DialogKind::Delete(p) } else { DialogKind::Trash(p) };
                     self.dialog = Some(Dialog { kind, text: String::new(), focus: true });
@@ -1433,7 +1465,7 @@ impl App {
             Act::NewFolder => {
                 if let Some(d) = self.cur_dir() {
                     self.dialog =
-                        Some(Dialog { kind: DialogKind::NewFolder(d), text: "Neuer Ordner".into(), focus: true });
+                        Some(Dialog { kind: DialogKind::NewFolder(d), text: tr!("Neuer Ordner", "New Folder").into(), focus: true });
                 }
             }
             Act::Drop(srcs, dir, copy) => {
@@ -1470,16 +1502,16 @@ impl App {
                 let paths = self.sel_paths();
                 let Some(dir) = paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
                 let base = match paths.as_slice() {
-                    [p] => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("Archiv".into()),
-                    _ => "Archiv".into(),
+                    [p] => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(tr!("Archiv", "Archive").into()),
+                    _ => tr!("Archiv", "Archive").into(),
                 };
                 let dest = fsops::unique_dest(&dir, format!("{base}.{ext}").as_ref());
-                self.spawn_op("Packen", move || fsops::pack(paths, dest, ext));
+                self.spawn_op(tr!("Packen", "Packing"), move || fsops::pack(paths, dest, ext));
             }
             Act::Unpack => {
                 if let [p] = self.sel_paths().as_slice() {
                     let p = p.clone();
-                    self.spawn_op("Entpacken", move || fsops::unpack(p));
+                    self.spawn_op(tr!("Entpacken", "Extracting"), move || fsops::unpack(p));
                 }
             }
             Act::Tag(t) => {
@@ -1547,7 +1579,7 @@ impl App {
             }
             Act::Mount(dev) => {
                 self.busy += 1;
-                self.status = "Einhängen …".into();
+                self.status = tr!("Einhängen …", "Mounting …").into();
                 let (tx, ctx) = (self.tx.clone(), ctx.clone());
                 thread::spawn(move || {
                     let _ = tx.send(Msg::Mounted(devices::mount(&dev), None));
@@ -1563,7 +1595,7 @@ impl App {
                     }
                 }
                 self.busy += 1;
-                self.status = "Aushängen …".into();
+                self.status = tr!("Aushängen …", "Unmounting …").into();
                 let (tx, ctx) = (self.tx.clone(), ctx.clone());
                 thread::spawn(move || {
                     let _ = tx.send(Msg::Unmounted(devices::unmount(&dev)));
@@ -1572,7 +1604,7 @@ impl App {
             }
             Act::Connect(url) => {
                 self.busy += 1;
-                self.status = format!("Verbinde mit {url} …");
+                self.status = trf!("Verbinde mit {url} …", "Connecting to {url} …");
                 let (tx, ctx) = (self.tx.clone(), ctx.clone());
                 thread::spawn(move || {
                     let r = devices::mount_url(&url);
@@ -1585,8 +1617,8 @@ impl App {
             }
             Act::Settings => self.show_settings = !self.show_settings,
             Act::Undo => match self.undo.pop() {
-                Some(u) => self.spawn_op("Rückgängig", move || fsops::undo(u)),
-                None => self.status = "Nichts rückgängig zu machen".into(),
+                Some(u) => self.spawn_op(tr!("Rückgängig", "Undo"), move || fsops::undo(u)),
+                None => self.status = tr!("Nichts rückgängig zu machen", "Nothing to undo").into(),
             },
             Act::Bookmark(p) => {
                 let s = p.to_string_lossy().into_owned();
@@ -1622,7 +1654,7 @@ impl App {
             Act::OpenWith(exec) => {
                 let files: Vec<PathBuf> = self.selected().iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect();
                 if let Err(e) = apps::launch(&exec, &files) {
-                    self.status = format!("⚠ Öffnen mit: {e}");
+                    self.status = trf!("⚠ Öffnen mit: {e}", "⚠ Open with: {e}");
                 }
             }
             Act::Mail => {
@@ -1703,14 +1735,14 @@ impl App {
             }
             Act::Compare => {
                 let (Some(mut a), Some(mut b), Some(s)) = (self.cur_dir(), self.split_dir(), self.split.as_ref()) else {
-                    self.status = "Vergleichen geht mit der geteilten Ansicht (F3) und zwei Ordnern".into();
+                    self.status = tr!("Vergleichen geht mit der geteilten Ansicht (F3) und zwei Ordnern", "Comparing needs split view (F3) and two folders").into();
                     return;
                 };
                 if s.left {
                     std::mem::swap(&mut a, &mut b);
                 }
                 if a.starts_with(&b) || b.starts_with(&a) {
-                    self.status = "⚠ Ein Ordner liegt im anderen – das lässt sich nicht sinnvoll vergleichen".into();
+                    self.status = tr!("⚠ Ein Ordner liegt im anderen – das lässt sich nicht sinnvoll vergleichen", "⚠ One folder is inside the other – they can't be compared sensibly").into();
                     return;
                 }
                 self.cmp = Some(Cmp { a: a.clone(), b: b.clone(), diffs: None, off: HashSet::new() });
@@ -1723,7 +1755,7 @@ impl App {
             Act::Repack => {
                 let Some(d) = self.cur_dir() else { return };
                 let Some((c, a)) = self.archives.iter().find(|(c, _)| d.starts_with(c)).map(|(c, a)| (c.clone(), a.clone())) else { return };
-                self.spawn_op("Archiv schreiben", move || fsops::repack(&c, &a));
+                self.spawn_op(tr!("Archiv schreiben", "Writing archive"), move || fsops::repack(&c, &a));
             }
             Act::Select(p) => {
                 self.sel.clear();
@@ -1749,7 +1781,7 @@ impl App {
             Act::Restore => {
                 let p = self.sel_paths();
                 self.sel.clear();
-                self.spawn_op("Wiederherstellen", move || fsops::restore(p));
+                self.spawn_op(tr!("Wiederherstellen", "Restore"), move || fsops::restore(p));
             }
             Act::TogglePreview => {
                 self.cfg.preview = !self.cfg.preview;
@@ -1840,34 +1872,47 @@ impl App {
 
     /// Kopfleiste wie bei Dolphin: eine Zeile; Tabs nur ab zwei
     fn top(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        // freie Fläche der Leiste = Titelleiste: ziehen verschiebt, Doppelklick maximiert (Knöpfe liegen darüber)
+        let drag = ui.interact(ui.max_rect(), ui.scope_id().with("titlebar"), Sense::click_and_drag());
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        }
         if self.tabs.len() > 1 {
             self.tab_bar(ui, acts);
             ui.add_space(4.0);
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if tool_button(ui, icons::ARROW_LEFT, false, !self.back.is_empty(), "Zurück (Alt+←)").clicked() {
+            ui.add(egui::Image::new(&logo(ui.ctx())).fit_to_exact_size(vec2(20.0, 20.0)));
+            ui.add_space(8.0);
+            if tool_button(ui, icons::ARROW_LEFT, false, !self.back.is_empty(), tr!("Zurück (Alt+←)", "Back (Alt+←)")).clicked() {
                 acts.push(Act::Back);
             }
-            if tool_button(ui, icons::ARROW_RIGHT, false, !self.fwd.is_empty(), "Vor (Alt+→)").clicked() {
+            if tool_button(ui, icons::ARROW_RIGHT, false, !self.fwd.is_empty(), tr!("Vor (Alt+→)", "Forward (Alt+→)")).clicked() {
                 acts.push(Act::Fwd);
             }
             let up = self.cur_dir().is_some_and(|d| d.parent().is_some());
-            if tool_button(ui, icons::ARROW_UP, false, up, "Übergeordneter Ordner (Backspace)").clicked() {
+            if tool_button(ui, icons::ARROW_UP, false, up, tr!("Übergeordneter Ordner (Backspace)", "Parent folder (Backspace)")).clicked() {
                 acts.push(Act::Up);
             }
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                window_buttons(ui);
+                ui.add(egui::Separator::default().vertical().spacing(8.0));
                 self.main_menu(ui, acts);
                 let mut changed = false;
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
                         .id(egui::Id::unique("search"))
-                        .hint_text(ic(icons::MAGNIFYING_GLASS, "Suchen (Strg+F)"))
+                        .hint_text(ic(icons::MAGNIFYING_GLASS, tr!("Suchen (Strg+F)", "Search (Ctrl+F)")))
                         .desired_width(170.0),
                 );
-                if self.searching() && tool_button(ui, icons::X, false, true, "Suche beenden").clicked() {
+                if self.searching() && tool_button(ui, icons::X, false, true, tr!("Suche beenden", "End search")).clicked() {
                     self.query.clear();
                     changed = true;
                 }
@@ -1880,7 +1925,7 @@ impl App {
                     }
                 }
                 ui.add_space(4.0);
-                if tool_button(ui, icons::SQUARE_SPLIT_HORIZONTAL, self.split.is_some(), true, "Geteilte Ansicht (F3)").clicked() {
+                if tool_button(ui, icons::SQUARE_SPLIT_HORIZONTAL, self.split.is_some(), true, tr!("Geteilte Ansicht (F3)", "Split view (F3)")).clicked() {
                     acts.push(Act::ToggleSplit);
                 }
                 self.view_menu(ui, acts);
@@ -1889,7 +1934,7 @@ impl App {
                 egui::Frame::new().fill(pal().widget).corner_radius(R).inner_margin(2).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for (v, icon, tip) in
-                        [(View::Details, icons::TABLE, "Details"), (View::Liste, icons::LIST_BULLETS, "Liste"), (View::Kacheln, icons::SQUARES_FOUR, "Kacheln")]
+                        [(View::Details, icons::TABLE, tr!("Details", "Details")), (View::Liste, icons::LIST_BULLETS, tr!("Liste", "List")), (View::Kacheln, icons::SQUARES_FOUR, tr!("Kacheln", "Icons"))]
                     {
                         if tool_button(ui, icon, self.look.view == v, true, tip).clicked() {
                             self.set_look(DirView { view: v, ..self.look });
@@ -1905,23 +1950,23 @@ impl App {
     /// Menü "Filter": Art der Dateien, Tags, Namensfilter. Hervorgehoben, solange etwas filtert.
     fn filter_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let active = self.cat != Cat::Alle || self.tag_filter.is_some() || self.filter.is_some();
-        let label = match CATS.iter().find(|c| c.0 == self.cat) {
-            Some((_, _, name)) if self.cat != Cat::Alle => name.to_string(),
-            _ => self.tag_filter.clone().unwrap_or_else(|| "Filter".into()),
+        let label = match self.cat {
+            c if c != Cat::Alle => cat_name(c).to_string(),
+            _ => self.tag_filter.clone().unwrap_or_else(|| tr!("Filter", "Filter").into()),
         };
         let b = egui::Button::new(format!("{}  {label}  {}", icons::FUNNEL, icons::CARET_DOWN)).min_size(BTN).frame_when_inactive(active).selected(active);
         egui::containers::menu::MenuButton::from_button(b).ui(ui, |ui| {
             ui.set_min_width(220.0);
-            ui.label(RichText::new("Art").small().color(pal().dim));
-            for (c, icon, name) in CATS {
-                if choice_item(ui, self.cat == c, icon, name) {
+            ui.label(RichText::new(tr!("Art", "Kind")).small().color(pal().dim));
+            for (c, icon) in CATS {
+                if choice_item(ui, self.cat == c, icon, cat_name(c)) {
                     self.cat = c;
                     self.dirty = true;
                 }
             }
             if !self.tags.defs.is_empty() {
                 ui.separator();
-                ui.label(RichText::new("Tag").small().color(pal().dim));
+                ui.label(RichText::new(tr!("Tag", "Tag")).small().color(pal().dim));
                 for d in &self.tags.defs {
                     let on = self.tag_filter.as_ref() == Some(&d.name);
                     let b = egui::Button::new(RichText::new(ic(icons::CIRCLE, &d.name)).color(self.tags.color(&d.name))).selected(on);
@@ -1933,8 +1978,8 @@ impl App {
                 }
             }
             ui.separator();
-            menu_item(ui, acts, icons::MAGNIFYING_GLASS, "Nach Namen filtern …", "Strg+I", Act::ToggleFilter);
-            if active && ui.button(ic(icons::X, "Alle Filter aufheben")).clicked() {
+            menu_item(ui, acts, icons::MAGNIFYING_GLASS, tr!("Nach Namen filtern …", "Filter by name …"), tr!("Strg+I", "Ctrl+I"), Act::ToggleFilter);
+            if active && ui.button(ic(icons::X, tr!("Alle Filter aufheben", "Clear all filters"))).clicked() {
                 (self.cat, self.tag_filter) = (Cat::Alle, None);
                 if self.filter.is_some() {
                     acts.push(Act::ToggleFilter);
@@ -1947,27 +1992,27 @@ impl App {
 
     /// Menü "Ansicht": Sortierung und was angezeigt wird (bei Dolphin im Menü "Ansicht")
     fn view_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let b = egui::Button::new(format!("{}  Ansicht  {}", icons::SLIDERS_HORIZONTAL, icons::CARET_DOWN)).min_size(BTN).frame_when_inactive(false);
+        let b = egui::Button::new(trf!("{}  Ansicht  {}", "{}  View  {}", icons::SLIDERS_HORIZONTAL, icons::CARET_DOWN)).min_size(BTN).frame_when_inactive(false);
         egui::containers::menu::MenuButton::from_button(b).ui(ui, |ui| {
             ui.set_min_width(240.0);
-            ui.label(RichText::new("Sortieren nach").small().color(pal().dim));
-            for (k, name) in [(SortKey::Name, "Name"), (SortKey::Groesse, "Größe"), (SortKey::Geaendert, "Änderungsdatum"), (SortKey::Typ, "Typ")] {
+            ui.label(RichText::new(tr!("Sortieren nach", "Sort by")).small().color(pal().dim));
+            for (k, name) in [(SortKey::Name, tr!("Name", "Name")), (SortKey::Groesse, tr!("Größe", "Size")), (SortKey::Geaendert, tr!("Änderungsdatum", "Date modified")), (SortKey::Typ, tr!("Typ", "Type"))] {
                 if choice_item(ui, self.look.sort == k, "", name) && self.look.sort != k {
                     acts.push(Act::Sort(k));
                 }
             }
             ui.separator();
-            for (asc, name) in [(true, "Aufsteigend"), (false, "Absteigend")] {
+            for (asc, name) in [(true, tr!("Aufsteigend", "Ascending")), (false, tr!("Absteigend", "Descending"))] {
                 if choice_item(ui, self.look.asc == asc, "", name) && self.look.asc != asc {
                     self.set_look(DirView { asc, ..self.look });
                 }
             }
             ui.separator();
-            check_item(ui, acts, self.cfg.show_hidden, "Versteckte Dateien", "Strg+H", Act::ToggleHidden);
-            check_item(ui, acts, self.cfg.preview, "Vorschau-Leiste", "F11", Act::TogglePreview);
-            check_item(ui, acts, self.split.is_some(), "Geteilte Ansicht", "F3", Act::ToggleSplit);
+            check_item(ui, acts, self.cfg.show_hidden, tr!("Versteckte Dateien", "Hidden files"), tr!("Strg+H", "Ctrl+H"), Act::ToggleHidden);
+            check_item(ui, acts, self.cfg.preview, tr!("Vorschau-Leiste", "Preview panel"), "F11", Act::TogglePreview);
+            check_item(ui, acts, self.split.is_some(), tr!("Geteilte Ansicht", "Split view"), "F3", Act::ToggleSplit);
             ui.separator();
-            menu_item(ui, acts, icons::ARROWS_CLOCKWISE, "Aktualisieren", "F5", Act::Refresh);
+            menu_item(ui, acts, icons::ARROWS_CLOCKWISE, tr!("Aktualisieren", "Refresh"), "F5", Act::Refresh);
         });
     }
 
@@ -1977,14 +2022,14 @@ impl App {
         let mut rules = false;
         egui::containers::menu::MenuButton::from_button(b).ui(ui, |ui| {
             ui.set_min_width(240.0);
-            menu_item(ui, acts, icons::TABS, "Neuer Tab", "Strg+T", Act::NewTab(None));
-            menu_item(ui, acts, icons::FOLDER_PLUS, "Neuer Ordner", "Strg+Umschalt+N", Act::NewFolder);
+            menu_item(ui, acts, icons::TABS, tr!("Neuer Tab", "New Tab"), tr!("Strg+T", "Ctrl+T"), Act::NewTab(None));
+            menu_item(ui, acts, icons::FOLDER_PLUS, tr!("Neuer Ordner", "New Folder"), tr!("Strg+Umschalt+N", "Ctrl+Shift+N"), Act::NewFolder);
             ui.separator();
-            if ui.button(ic(icons::LIGHTNING, "Automatisierungen …")).clicked() {
+            if ui.button(ic(icons::LIGHTNING, tr!("Automatisierungen …", "Automations …"))).clicked() {
                 rules = true;
                 ui.close();
             }
-            menu_item(ui, acts, icons::GEAR, "Einstellungen …", "Strg+,", Act::Settings);
+            menu_item(ui, acts, icons::GEAR, tr!("Einstellungen …", "Settings …"), tr!("Strg+,", "Ctrl+,"), Act::Settings);
         });
         if rules {
             self.show_rules = true;
@@ -2001,7 +2046,7 @@ impl App {
                     if p.is_dir() {
                         acts.push(Act::Go(Place::Dir(p)));
                     } else {
-                        self.status = format!("⚠ Ordner nicht gefunden: {}", p.display());
+                        self.status = trf!("⚠ Ordner nicht gefunden: {}", "⚠ Folder not found: {}", p.display());
                     }
                 }
                 self.path_edit = None;
@@ -2016,7 +2061,7 @@ impl App {
                 return;
             }
             Place::Recent => {
-                ui.label(RichText::new(ic(icons::CLOCK_COUNTER_CLOCKWISE, "Zuletzt benutzt")).strong());
+                ui.label(RichText::new(ic(icons::CLOCK_COUNTER_CLOCKWISE, tr!("Zuletzt benutzt", "Recent"))).strong());
                 return;
             }
             Place::Dir(d) => d.clone(),
@@ -2030,7 +2075,7 @@ impl App {
                 .collect();
             v.reverse();
             if let (Some(h), Some(first)) = (&home, v.first_mut()) {
-                *first = (ic(icons::HOUSE, "Persönlich"), h.clone());
+                *first = (ic(icons::HOUSE, tr!("Persönlich", "Home")), h.clone());
             }
             v
         };
@@ -2090,10 +2135,10 @@ impl App {
             self.path_edit = Some(d.to_string_lossy().into_owned());
         }
         ui.spacing_mut().item_spacing.x = 2.0;
-        if tool_button(ui, icons::PENCIL_SIMPLE, false, true, "Pfad eingeben").clicked() {
+        if tool_button(ui, icons::PENCIL_SIMPLE, false, true, tr!("Pfad eingeben", "Enter path")).clicked() {
             self.path_edit = Some(d.to_string_lossy().into_owned());
         }
-        if archive.is_some() && tool_button(ui, icons::FLOPPY_DISK, false, true, "Änderungen ins Archiv schreiben").clicked() {
+        if archive.is_some() && tool_button(ui, icons::FLOPPY_DISK, false, true, tr!("Änderungen ins Archiv schreiben", "Write changes to archive")).clicked() {
             acts.push(Act::Repack);
         }
     }
@@ -2143,7 +2188,7 @@ impl App {
                     self.drop_target(ui, &resp, rect, d, acts);
                 }
             }
-            if tool_button(ui, icons::PLUS, false, true, "Neuer Tab (Strg+T)").clicked() {
+            if tool_button(ui, icons::PLUS, false, true, tr!("Neuer Tab (Strg+T)", "New tab (Ctrl+T)")).clicked() {
                 acts.push(Act::NewTab(None));
             }
         });
@@ -2165,7 +2210,7 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            section(ui, "Orte");
+            section(ui, tr!("Orte", "Places"));
             for (icon, name, p) in &self.places {
                 let on = self.place == Place::Dir(p.clone());
                 let r = side_item(ui, on, icon, pal().accent, name, None);
@@ -2177,12 +2222,12 @@ impl App {
                 }
                 self.drop_target(ui, &r, r.rect, p, acts);
             }
-            let r = side_item(ui, self.place == Place::Recent, icons::CLOCK_COUNTER_CLOCKWISE, pal().accent, "Zuletzt benutzt", None);
+            let r = side_item(ui, self.place == Place::Recent, icons::CLOCK_COUNTER_CLOCKWISE, pal().accent, tr!("Zuletzt benutzt", "Recent"), None);
             if r.clicked() {
                 acts.push(Act::Go(Place::Recent));
             }
             if !self.cfg.bookmarks.is_empty() {
-                section(ui, "Lesezeichen");
+                section(ui, tr!("Lesezeichen", "Bookmarks"));
             }
             for (i, b) in self.cfg.bookmarks.iter().enumerate() {
                 let p = PathBuf::from(b);
@@ -2194,16 +2239,16 @@ impl App {
                 if r.middle_clicked() {
                     acts.push(Act::NewTab(Some(p.clone())));
                 }
-                r.context_menu(|ui| menu_item(ui, acts, icons::X, "Lesezeichen entfernen", "", Act::Unbookmark(i)));
+                r.context_menu(|ui| menu_item(ui, acts, icons::X, tr!("Lesezeichen entfernen", "Remove bookmark"), "", Act::Unbookmark(i)));
                 self.drop_target(ui, &r, r.rect, &p, acts);
             }
             if !self.drives.is_empty() {
-                section(ui, "Geräte");
+                section(ui, tr!("Geräte", "Devices"));
             }
             for d in &self.drives {
                 self.device_item(ui, d, acts);
             }
-            section(ui, "Netzwerk");
+            section(ui, tr!("Netzwerk", "Network"));
             for d in &self.netmounts {
                 self.device_item(ui, d, acts);
             }
@@ -2214,19 +2259,19 @@ impl App {
                 }
             }
             for (name, url) in urls {
-                let r = side_item(ui, false, icons::NETWORK, pal().accent, &name, None).on_hover_text(format!("{url}\nKlicken zum Verbinden"));
+                let r = side_item(ui, false, icons::NETWORK, pal().accent, &name, None).on_hover_text(trf!("{url}\nKlicken zum Verbinden", "{url}\nClick to connect"));
                 if r.clicked() {
                     // gefundene Server haben noch keine Freigabe im Pfad → im Dialog ergänzen lassen
                     acts.push(Act::ConnectDialog(url.clone()));
                 }
                 r.context_menu(|ui| {
-                    menu_item(ui, acts, icons::PLUG, "Verbinden", "", Act::Connect(url.clone()));
+                    menu_item(ui, acts, icons::PLUG, tr!("Verbinden", "Connect"), "", Act::Connect(url.clone()));
                 });
             }
-            if ui.add(egui::Button::new(RichText::new(ic(icons::PLUS, "Mit Server verbinden")).color(pal().dim)).frame(false)).clicked() {
+            if ui.add(egui::Button::new(RichText::new(ic(icons::PLUS, tr!("Mit Server verbinden", "Connect to server"))).color(pal().dim)).frame(false)).clicked() {
                 acts.push(Act::ConnectDialog("smb://".into()));
             }
-            section(ui, "Tags");
+            section(ui, tr!("Tags", "Tags"));
             let counts = self.tags.counts();
             for d in &self.tags.defs {
                 let t = &d.name;
@@ -2237,7 +2282,7 @@ impl App {
                     acts.push(Act::Go(Place::Tag(t.clone())));
                 }
                 r.context_menu(|ui| {
-                    menu_item(ui, acts, icons::PENCIL_SIMPLE, "Umbenennen", "", Act::RenameTag(t.clone()));
+                    menu_item(ui, acts, icons::PENCIL_SIMPLE, tr!("Umbenennen", "Rename"), "", Act::RenameTag(t.clone()));
                     ui.horizontal(|ui| {
                         for c in store::COLORS {
                             let col = Color32::from_rgb(c[0], c[1], c[2]);
@@ -2247,16 +2292,16 @@ impl App {
                         }
                     });
                     ui.separator();
-                    menu_item(ui, acts, icons::TRASH, "Tag löschen", "", Act::DeleteTag(t.clone()));
+                    menu_item(ui, acts, icons::TRASH, tr!("Tag löschen", "Delete tag"), "", Act::DeleteTag(t.clone()));
                 });
             }
-            if ui.add(egui::Button::new(RichText::new(ic(icons::PLUS, "Neuer Tag")).color(pal().dim)).frame(false)).clicked() {
+            if ui.add(egui::Button::new(RichText::new(ic(icons::PLUS, tr!("Neuer Tag", "New tag"))).color(pal().dim)).frame(false)).clicked() {
                 acts.push(Act::NewTag);
             }
-            section(ui, "Automatisierung");
-            let state = if self.cfg.auto_rules { "Auto an" } else { "Auto aus" };
+            section(ui, tr!("Automatisierung", "Automation"));
+            let state = if self.cfg.auto_rules { tr!("Auto an", "auto on") } else { tr!("Auto aus", "auto off") };
             let n = self.cfg.rules.iter().filter(|r| r.enabled).count();
-            if side_item(ui, self.show_rules, icons::LIGHTNING, pal().accent, &format!("Regeln ({n} aktiv)"), None).clicked() {
+            if side_item(ui, self.show_rules, icons::LIGHTNING, pal().accent, &trf!("Regeln ({n} aktiv)", "Rules ({n} active)"), None).clicked() {
                 self.show_rules = !self.show_rules;
             }
             ui.label(RichText::new(format!("   {state}")).small().color(pal().dim));
@@ -2277,7 +2322,7 @@ impl App {
         let name_w = rect.width() - 42.0 - if d.space.is_some() { 64.0 } else { 0.0 };
         let name = elide(p, &d.name, &FontId::proportional(T_BODY), name_w);
         p.text(pos2(rect.left() + 34.0, y), Align2::LEFT_CENTER, name, FontId::proportional(T_BODY), col);
-        let mut tip = d.mount.as_ref().map_or_else(|| "Nicht eingehängt – klicken zum Einhängen".into(), |m| m.display().to_string());
+        let mut tip = d.mount.as_ref().map_or_else(|| tr!("Nicht eingehängt – klicken zum Einhängen", "Not mounted – click to mount").into(), |m| m.display().to_string());
         if let Some((total, free)) = d.space {
             let used = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
             p.text(pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, fmt_size(free), FontId::proportional(T_SMALL), pal().dim);
@@ -2285,7 +2330,7 @@ impl App {
             p.rect_filled(bar, R_SMALL, pal().widget);
             let fill = if used > 0.9 { pal().danger() } else { pal().accent };
             p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, 4.0)), R_SMALL, fill);
-            tip = format!("{tip}\n{} frei von {} ({:.0} % belegt)", fmt_size(free), fmt_size(total), used * 100.0);
+            tip = trf!("{tip}\n{} frei von {} ({:.0} % belegt)", "{tip}\n{} free of {} ({:.0} % used)", fmt_size(free), fmt_size(total), used * 100.0);
         }
         let r = r.on_hover_text(tip);
         match (&d.mount, &d.dev) {
@@ -2303,13 +2348,13 @@ impl App {
         }
         r.context_menu(|ui| {
             if let Some(m) = &d.mount {
-                menu_item(ui, acts, icons::TABS, "In neuem Tab öffnen", "", Act::NewTab(Some(m.clone())));
-                menu_item(ui, acts, icons::TERMINAL_WINDOW, "Terminal hier öffnen", "", Act::Terminal(m.clone(), false));
+                menu_item(ui, acts, icons::TABS, tr!("In neuem Tab öffnen", "Open in new tab"), "", Act::NewTab(Some(m.clone())));
+                menu_item(ui, acts, icons::TERMINAL_WINDOW, tr!("Terminal hier öffnen", "Open terminal here"), "", Act::Terminal(m.clone(), false));
             }
             match (&d.mount, &d.dev) {
-                (None, Some(dev)) => menu_item(ui, acts, icons::PLUG, "Einhängen", "", Act::Mount(dev.clone())),
+                (None, Some(dev)) => menu_item(ui, acts, icons::PLUG, tr!("Einhängen", "Mount"), "", Act::Mount(dev.clone())),
                 (Some(m), Some(dev)) if m != Path::new("/") && !m.starts_with("/home") || d.removable => {
-                    menu_item(ui, acts, icons::EJECT, "Aushängen", "", Act::Unmount(dev.clone()))
+                    menu_item(ui, acts, icons::EJECT, tr!("Aushängen", "Unmount"), "", Act::Unmount(dev.clone()))
                 }
                 _ => {}
             }
@@ -2342,9 +2387,9 @@ impl App {
         let mut zoom_live = false;
         let before_hidden = self.cfg.show_hidden;
         let cur = self.cur_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        egui::Window::new("Einstellungen").open(&mut open).default_width(460.0).resizable(false).show(ctx, |ui| {
-            ui.heading("Darstellung");
-            ui.label(RichText::new("Farbschema").color(pal().dim));
+        egui::Window::new(tr!("Einstellungen", "Settings")).open(&mut open).default_width(460.0).resizable(false).show(ctx, |ui| {
+            ui.heading(tr!("Darstellung", "Appearance"));
+            ui.label(RichText::new(tr!("Farbschema", "Color scheme")).color(pal().dim));
             egui::Grid::new("themes").spacing([8.0, 8.0]).show(ui, |ui| {
                 for (i, t) in store::Theme::ALL.into_iter().enumerate() {
                     let pl = t.palette();
@@ -2369,8 +2414,8 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Akzentfarbe");
-                if ui.selectable_label(self.cfg.accent.is_none(), "Vom Farbschema").clicked() && self.cfg.accent.is_some() {
+                ui.label(tr!("Akzentfarbe", "Accent color"));
+                if ui.selectable_label(self.cfg.accent.is_none(), tr!("Vom Farbschema", "From scheme")).clicked() && self.cfg.accent.is_some() {
                     self.cfg.accent = None;
                     changed = true;
                 }
@@ -2384,42 +2429,54 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Größe");
+                ui.label(tr!("Größe", "Size"));
                 let r = ui.add(egui::Slider::new(&mut self.cfg.zoom, 0.8..=1.6).step_by(0.05).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
             // beim Ziehen sofort anzeigen, aber erst am Ende speichern
             zoom_live = r.changed();
             changed |= r.drag_stopped() || (r.changed() && !r.dragged());
             });
-            changed |= ui.checkbox(&mut self.cfg.compact, "Kompakte Zeilen").changed();
-            changed |= ui.checkbox(&mut self.cfg.thumbnails, "Vorschaubilder anzeigen").changed();
+            changed |= ui.checkbox(&mut self.cfg.compact, tr!("Kompakte Zeilen", "Compact rows")).changed();
+            changed |= ui.checkbox(&mut self.cfg.thumbnails, tr!("Vorschaubilder anzeigen", "Show thumbnails")).changed();
             ui.add_space(8.0);
-            ui.heading("Verhalten");
-            changed |= ui.checkbox(&mut self.cfg.show_hidden, "Versteckte Dateien anzeigen").changed();
-            changed |= ui.checkbox(&mut self.cfg.confirm_trash, "Vor dem Verschieben in den Papierkorb nachfragen").changed();
-            ui.label(RichText::new("Endgültiges Löschen fragt immer nach.").small().color(pal().dim));
+            ui.heading(tr!("Verhalten", "Behavior"));
+            changed |= ui.checkbox(&mut self.cfg.show_hidden, tr!("Versteckte Dateien anzeigen", "Show hidden files")).changed();
+            changed |= ui.checkbox(&mut self.cfg.confirm_trash, tr!("Vor dem Verschieben in den Papierkorb nachfragen", "Ask before moving to trash")).changed();
+            ui.label(RichText::new(tr!("Endgültiges Löschen fragt immer nach.", "Permanent deletion always asks.")).small().color(pal().dim));
             egui::Grid::new("behave").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("Startordner");
+                ui.label(tr!("Startordner", "Start folder"));
                 ui.horizontal(|ui| {
-                    changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.start_dir).hint_text("leer = persönlicher Ordner").desired_width(220.0)).changed();
-                    if ui.small_button("Aktueller").clicked() && !cur.is_empty() {
+                    changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.start_dir).hint_text(tr!("leer = persönlicher Ordner", "empty = home folder")).desired_width(220.0)).changed();
+                    if ui.small_button(tr!("Aktueller", "Current")).clicked() && !cur.is_empty() {
                         self.cfg.start_dir = cur.clone();
                         changed = true;
                     }
                 });
                 ui.end_row();
-                ui.label("Terminal");
-                changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.terminal).hint_text("leer = automatisch (konsole, …)").desired_width(220.0)).changed();
+                ui.label(tr!("Sprache", "Language"));
+                let langs = [("", tr!("Wie das System", "Same as system")), ("de", "Deutsch"), ("en", "English")];
+                let cur_lang = langs.iter().find(|l| l.0 == self.cfg.lang).map_or(langs[0].1, |l| l.1);
+                egui::ComboBox::from_id_salt("lang").selected_text(cur_lang).show_ui(ui, |ui| {
+                    for (code, name) in langs {
+                        if ui.selectable_label(self.cfg.lang == code, name).clicked() {
+                            self.cfg.lang = code.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(tr!("Terminal", "Terminal"));
+                changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.terminal).hint_text(tr!("leer = automatisch (konsole, …)", "empty = automatic (konsole, …)")).desired_width(220.0)).changed();
                 ui.end_row();
             });
             ui.add_space(8.0);
-            ui.heading("Eigene Aktionen");
-            ui.label(RichText::new("Erscheinen im Rechtsklick-Menü unter „Aktionen“. %f steht für die ausgewählten Dateien,\nder Befehl läuft mit sh im aktuellen Ordner, z. B.: gimp %f").small().color(pal().dim));
+            ui.heading(tr!("Eigene Aktionen", "Custom actions"));
+            ui.label(RichText::new(tr!("Erscheinen im Rechtsklick-Menü unter „Aktionen“. %f steht für die ausgewählten Dateien,\nder Befehl läuft mit sh im aktuellen Ordner, z. B.: gimp %f", "Shown in the right-click menu under “Actions”. %f stands for the selected files,\nthe command runs with sh in the current folder, e.g.: gimp %f")).small().color(pal().dim));
             let mut drop = None;
             egui::Grid::new("actions").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
                 for (i, a) in self.cfg.actions.iter_mut().enumerate() {
-                    changed |= ui.add(egui::TextEdit::singleline(&mut a.name).hint_text("Name").desired_width(150.0)).changed();
-                    changed |= ui.add(egui::TextEdit::singleline(&mut a.command).hint_text("Befehl").desired_width(260.0)).changed();
-                    if tool_button(ui, icons::TRASH, false, true, "Aktion löschen").clicked() {
+                    changed |= ui.add(egui::TextEdit::singleline(&mut a.name).hint_text(tr!("Name", "Name")).desired_width(150.0)).changed();
+                    changed |= ui.add(egui::TextEdit::singleline(&mut a.command).hint_text(tr!("Befehl", "Command")).desired_width(260.0)).changed();
+                    if tool_button(ui, icons::TRASH, false, true, tr!("Aktion löschen", "Delete action")).clicked() {
                         drop = Some(i);
                     }
                     ui.end_row();
@@ -2429,24 +2486,24 @@ impl App {
                 self.cfg.actions.remove(i);
                 changed = true;
             }
-            if ui.button(ic(icons::PLUS, "Aktion")).clicked() {
+            if ui.button(ic(icons::PLUS, tr!("Aktion", "Action"))).clicked() {
                 self.cfg.actions.push(store::UserAction::default());
                 changed = true;
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Auf Standard zurücksetzen").on_hover_text("Nur Darstellung und Verhalten; Regeln bleiben").clicked() {
+                if ui.button(tr!("Auf Standard zurücksetzen", "Reset to defaults")).on_hover_text(tr!("Nur Darstellung und Verhalten; Regeln bleiben", "Only appearance and behavior; rules are kept")).clicked() {
                     let d = Config::default();
                     let c = &mut self.cfg;
                     (c.theme, c.accent, c.zoom, c.compact, c.thumbnails, c.confirm_trash, c.start_dir, c.terminal) =
                         (d.theme, d.accent, d.zoom, d.compact, d.thumbnails, d.confirm_trash, d.start_dir, d.terminal);
                     changed = true;
                 }
-                if ui.button("Cache leeren").on_hover_text("Vorschaubilder und ausgelesenen Text löschen").clicked() {
+                if ui.button(tr!("Cache leeren", "Clear cache")).on_hover_text(tr!("Vorschaubilder und ausgelesenen Text löschen", "Delete thumbnails and extracted text")).clicked() {
                     let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("patina");
                     self.status = match fs::remove_dir_all(&dir) {
-                        Ok(()) => "Cache geleert".into(),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "Cache war leer".into(),
+                        Ok(()) => tr!("Cache geleert", "Cache cleared").into(),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => tr!("Cache war leer", "Cache was empty").into(),
                         Err(e) => format!("⚠ Cache: {e}"),
                     };
                 }
@@ -2457,6 +2514,8 @@ impl App {
             self.zoom_expect = Some(apply_theme(ctx, &self.cfg));
         }
         if changed {
+            i18n::set(&self.cfg.lang);
+            self.places = places(); // Namen der Orte in der neuen Sprache
             self.save_cfg();
             if before_hidden != self.cfg.show_hidden {
                 self.refresh();
@@ -2472,13 +2531,13 @@ impl App {
         bg.context_menu(|ui| self.bg_menu(ui, acts));
         if self.visible.is_empty() {
             let msg = if self.loading {
-                "Lädt …"
+                tr!("Lädt …", "Loading …")
             } else if self.search.as_ref().is_some_and(|s| !s.done()) || self.query_changed.is_some() {
-                "Suche läuft …"
+                tr!("Suche läuft …", "Searching …")
             } else if self.searching() {
-                "Keine Treffer"
+                tr!("Keine Treffer", "No results")
             } else {
-                "Dieser Ordner ist leer"
+                tr!("Dieser Ordner ist leer", "This folder is empty")
             };
             ui.centered_and_justified(|ui| ui.label(RichText::new(msg).size(16.0).color(pal().dim)));
             return;
@@ -2546,10 +2605,10 @@ impl App {
         let type_l = date_l - COL_TYPE;
         let size_l = type_l - COL_SIZE;
         let cols = [
-            (SortKey::Name, "Name", rect.left() + 12.0, size_l, Align2::LEFT_CENTER),
-            (SortKey::Groesse, "Größe", size_l, type_l - 12.0, Align2::RIGHT_CENTER),
-            (SortKey::Typ, "Typ", type_l, date_l, Align2::LEFT_CENTER),
-            (SortKey::Geaendert, "Geändert", date_l, rect.right(), Align2::LEFT_CENTER),
+            (SortKey::Name, tr!("Name", "Name"), rect.left() + 12.0, size_l, Align2::LEFT_CENTER),
+            (SortKey::Groesse, tr!("Größe", "Size"), size_l, type_l - 12.0, Align2::RIGHT_CENTER),
+            (SortKey::Typ, tr!("Typ", "Type"), type_l, date_l, Align2::LEFT_CENTER),
+            (SortKey::Geaendert, tr!("Geändert", "Modified"), date_l, rect.right(), Align2::LEFT_CENTER),
         ];
         for (k, label, l, r, align) in cols {
             let cell = Rect::from_x_y_ranges(l..=r, rect.y_range());
@@ -2625,7 +2684,7 @@ impl App {
             if !e.is_dir {
                 p.text(pos2(type_l - 12.0, y), Align2::RIGHT_CENTER, fmt_size(e.size), f.clone(), pal().dim);
             }
-            let typ = if e.is_dir { "Ordner".to_string() } else { e.ext().to_uppercase() };
+            let typ = if e.is_dir { tr!("Ordner", "Folder").to_string() } else { e.ext().to_uppercase() };
             p.text(pos2(type_l, y), Align2::LEFT_CENTER, typ, f.clone(), pal().dim);
             p.text(pos2(date_l, y), Align2::LEFT_CENTER, fmt_time(e.modified), f, pal().dim);
         }
@@ -2693,18 +2752,18 @@ impl App {
         let sel = self.selected();
         let one = sel.len() == 1;
         if self.in_trash() {
-            menu_item(ui, acts, icons::RECYCLE, "Wiederherstellen", "", Act::Restore);
+            menu_item(ui, acts, icons::RECYCLE, tr!("Wiederherstellen", "Restore"), "", Act::Restore);
         }
-        menu_item(ui, acts, icons::ARROW_SQUARE_OUT, "Öffnen", "Enter", Act::OpenSel);
+        menu_item(ui, acts, icons::ARROW_SQUARE_OUT, tr!("Öffnen", "Open"), tr!("Enter", "Enter"), Act::OpenSel);
         if let Some(f) = sel.iter().find(|e| !e.is_dir) {
-            ui.menu_button(ic(icons::ARROW_SQUARE_OUT, "Öffnen mit"), |ui| {
+            ui.menu_button(ic(icons::ARROW_SQUARE_OUT, tr!("Öffnen mit", "Open with")), |ui| {
                 // erst beim Aufklappen nachsehen, dann merken, solange das Menü offen ist
                 let mut cache = self.open_with.borrow_mut();
                 let list = cache.entry(f.path.clone()).or_insert_with(|| {
                     apps::mime_of(&f.path).map(|m| apps::for_mime(&m)).unwrap_or_default()
                 });
                 if list.is_empty() {
-                    ui.label(RichText::new("Keine passenden Programme").color(pal().dim));
+                    ui.label(RichText::new(tr!("Keine passenden Programme", "No matching programs")).color(pal().dim));
                 }
                 for a in list.iter() {
                     menu_item(ui, acts, "", &a.name, "", Act::OpenWith(a.exec.clone()));
@@ -2712,36 +2771,36 @@ impl App {
             });
         }
         if one && sel[0].is_dir {
-            menu_item(ui, acts, icons::TABS, "In neuem Tab öffnen", "", Act::NewTab(Some(sel[0].path.clone())));
-            menu_item(ui, acts, icons::STAR, "Als Lesezeichen", "", Act::Bookmark(sel[0].path.clone()));
+            menu_item(ui, acts, icons::TABS, tr!("In neuem Tab öffnen", "Open in new tab"), "", Act::NewTab(Some(sel[0].path.clone())));
+            menu_item(ui, acts, icons::STAR, tr!("Als Lesezeichen", "Add to bookmarks"), "", Act::Bookmark(sel[0].path.clone()));
         }
         if one && (self.searching() || matches!(self.place, Place::Tag(_) | Place::Recent)) {
-            menu_item(ui, acts, icons::FOLDER_OPEN, "Im Ordner anzeigen", "", Act::Reveal);
+            menu_item(ui, acts, icons::FOLDER_OPEN, tr!("Im Ordner anzeigen", "Show in folder"), "", Act::Reveal);
         }
         ui.separator();
-        menu_item(ui, acts, icons::COPY, "Kopieren", "Strg+C", Act::Copy);
-        menu_item(ui, acts, icons::SCISSORS, "Ausschneiden", "Strg+X", Act::Cut);
+        menu_item(ui, acts, icons::COPY, tr!("Kopieren", "Copy"), tr!("Strg+C", "Ctrl+C"), Act::Copy);
+        menu_item(ui, acts, icons::SCISSORS, tr!("Ausschneiden", "Cut"), tr!("Strg+X", "Ctrl+X"), Act::Cut);
         if self.cur_dir().is_some() {
-            menu_item(ui, acts, icons::CLIPBOARD, "Einfügen", "Strg+V", Act::Paste);
+            menu_item(ui, acts, icons::CLIPBOARD, tr!("Einfügen", "Paste"), tr!("Strg+V", "Ctrl+V"), Act::Paste);
         }
         if let Some(d) = self.split_dir() {
-            menu_item(ui, acts, icons::ARROWS_LEFT_RIGHT, "In andere Hälfte kopieren", "", Act::Drop(self.sel_paths(), d.clone(), true));
-            menu_item(ui, acts, icons::ARROWS_LEFT_RIGHT, "In andere Hälfte verschieben", "", Act::Drop(self.sel_paths(), d, false));
+            menu_item(ui, acts, icons::ARROWS_LEFT_RIGHT, tr!("In andere Hälfte kopieren", "Copy to other side"), "", Act::Drop(self.sel_paths(), d.clone(), true));
+            menu_item(ui, acts, icons::ARROWS_LEFT_RIGHT, tr!("In andere Hälfte verschieben", "Move to other side"), "", Act::Drop(self.sel_paths(), d, false));
         }
         if one {
-            menu_item(ui, acts, icons::PENCIL_SIMPLE, "Umbenennen", "F2", Act::Rename);
+            menu_item(ui, acts, icons::PENCIL_SIMPLE, tr!("Umbenennen", "Rename"), "F2", Act::Rename);
         }
         ui.separator();
-        ui.menu_button(ic(icons::PACKAGE, "Packen"), |ui| {
+        ui.menu_button(ic(icons::PACKAGE, tr!("Packen", "Packing")), |ui| {
             for (label, ext) in fsops::PACK_FORMATS {
-                menu_item(ui, acts, "", &format!("Als {label}"), "", Act::Pack(ext));
+                menu_item(ui, acts, "", &trf!("Als {label}", "As {label}"), "", Act::Pack(ext));
             }
         });
         if one && !sel[0].is_dir && fsops::is_archive(&sel[0].name) {
-            menu_item(ui, acts, icons::FOLDER_OPEN, "Hier entpacken", "", Act::Unpack);
+            menu_item(ui, acts, icons::FOLDER_OPEN, tr!("Hier entpacken", "Extract here"), "", Act::Unpack);
         }
         ui.separator();
-        ui.menu_button(ic(icons::TAG, "Tags"), |ui| {
+        ui.menu_button(ic(icons::TAG, tr!("Tags", "Tags")), |ui| {
             for d in &self.tags.defs {
                 let on = !sel.is_empty() && sel.iter().all(|e| self.tags.get(&e.path).contains(&d.name));
                 let text = RichText::new(ic(icons::CIRCLE, &d.name)).color(self.tags.color(&d.name));
@@ -2751,19 +2810,19 @@ impl App {
                 }
             }
             ui.separator();
-            menu_item(ui, acts, icons::PLUS, "Neuer Tag …", "", Act::NewTag);
+            menu_item(ui, acts, icons::PLUS, tr!("Neuer Tag …", "New tag …"), "", Act::NewTag);
         });
         ui.separator();
         if one {
             let p = &sel[0].path;
-            menu_item(ui, acts, icons::TERMINAL_WINDOW, "Im Terminal öffnen", "", Act::Terminal(p.clone(), false));
-            let tip = if sel[0].is_dir { "Root-Shell in diesem Ordner" } else { "Datei mit sudoedit bearbeiten" };
-            if ui.button(ic(icons::LOCK, "Mit sudo öffnen")).on_hover_text(tip).clicked() {
+            menu_item(ui, acts, icons::TERMINAL_WINDOW, tr!("Im Terminal öffnen", "Open in terminal"), "", Act::Terminal(p.clone(), false));
+            let tip = if sel[0].is_dir { tr!("Root-Shell in diesem Ordner", "Root shell in this folder") } else { tr!("Datei mit sudoedit bearbeiten", "Edit file with sudoedit") };
+            if ui.button(ic(icons::LOCK, tr!("Mit sudo öffnen", "Open with sudo"))).on_hover_text(tip).clicked() {
                 acts.push(Act::Terminal(p.clone(), true));
                 ui.close();
             }
         }
-        ui.menu_button(ic(icons::PAPER_PLANE_TILT, "Senden an"), |ui| {
+        ui.menu_button(ic(icons::PAPER_PLANE_TILT, tr!("Senden an", "Send to")), |ui| {
             menu_item(ui, acts, icons::ENVELOPE, "E-Mail", "", Act::Mail);
             let mut cache = self.kde_devices.borrow_mut();
             // im Hintergrund fragen: kdeconnect-cli kann Sekunden brauchen
@@ -2787,50 +2846,50 @@ impl App {
             }
         });
         if !self.cfg.actions.is_empty() {
-            ui.menu_button(ic(icons::LIGHTNING, "Aktionen"), |ui| {
+            ui.menu_button(ic(icons::LIGHTNING, tr!("Aktionen", "Actions")), |ui| {
                 for (i, a) in self.cfg.actions.iter().enumerate() {
                     menu_item(ui, acts, "", &a.name, "", Act::RunAction(i));
                 }
             });
         }
-        menu_item(ui, acts, icons::LINK, "Pfad kopieren", "", Act::CopyPath);
-        menu_item(ui, acts, icons::TRASH, "In den Papierkorb", "Entf", Act::Trash);
-        menu_item(ui, acts, icons::WARNING, "Endgültig löschen", "Umschalt+Entf", Act::Delete);
+        menu_item(ui, acts, icons::LINK, tr!("Pfad kopieren", "Copy path"), "", Act::CopyPath);
+        menu_item(ui, acts, icons::TRASH, tr!("In den Papierkorb", "Move to trash"), tr!("Entf", "Del"), Act::Trash);
+        menu_item(ui, acts, icons::WARNING, tr!("Endgültig löschen", "Delete permanently"), tr!("Umschalt+Entf", "Shift+Del"), Act::Delete);
         ui.separator();
-        menu_item(ui, acts, icons::INFO, "Eigenschaften", "Alt+Enter", Act::Properties);
+        menu_item(ui, acts, icons::INFO, tr!("Eigenschaften", "Properties"), tr!("Alt+Enter", "Alt+Enter"), Act::Properties);
     }
 
     fn bg_menu(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
         ui.set_min_width(200.0);
         if let Some(d) = self.cur_dir() {
-            menu_item(ui, acts, icons::FOLDER_PLUS, "Neuer Ordner", "Strg+Umschalt+N", Act::NewFolder);
-            menu_item(ui, acts, icons::TERMINAL_WINDOW, "Terminal hier öffnen", "", Act::Terminal(d.clone(), false));
-            menu_item(ui, acts, icons::LOCK, "Root-Terminal hier öffnen", "", Act::Terminal(d.clone(), true));
-            menu_item(ui, acts, icons::CLIPBOARD, "Einfügen", "Strg+V", Act::Paste);
+            menu_item(ui, acts, icons::FOLDER_PLUS, tr!("Neuer Ordner", "New Folder"), tr!("Strg+Umschalt+N", "Ctrl+Shift+N"), Act::NewFolder);
+            menu_item(ui, acts, icons::TERMINAL_WINDOW, tr!("Terminal hier öffnen", "Open terminal here"), "", Act::Terminal(d.clone(), false));
+            menu_item(ui, acts, icons::LOCK, tr!("Root-Terminal hier öffnen", "Open root terminal here"), "", Act::Terminal(d.clone(), true));
+            menu_item(ui, acts, icons::CLIPBOARD, tr!("Einfügen", "Paste"), tr!("Strg+V", "Ctrl+V"), Act::Paste);
             if self.in_trash() {
-                menu_item(ui, acts, icons::TRASH, "Papierkorb leeren", "", Act::EmptyTrash);
+                menu_item(ui, acts, icons::TRASH, tr!("Papierkorb leeren", "Empty trash"), "", Act::EmptyTrash);
             }
             ui.separator();
-            menu_item(ui, acts, icons::STAR, "Ordner als Lesezeichen", "", Act::Bookmark(d.clone()));
-            menu_item(ui, acts, icons::FUNNEL, "Filtern", "Strg+I", Act::ToggleFilter);
-            menu_item(ui, acts, icons::COPY_SIMPLE, "Duplikate suchen", "", Act::FindDups);
+            menu_item(ui, acts, icons::STAR, tr!("Ordner als Lesezeichen", "Bookmark folder"), "", Act::Bookmark(d.clone()));
+            menu_item(ui, acts, icons::FUNNEL, tr!("Filtern", "Filter"), tr!("Strg+I", "Ctrl+I"), Act::ToggleFilter);
+            menu_item(ui, acts, icons::COPY_SIMPLE, tr!("Duplikate suchen", "Find duplicates"), "", Act::FindDups);
             if self.split_dir().is_some() {
-                menu_item(ui, acts, icons::SCALES, "Mit anderer Hälfte vergleichen", "", Act::Compare);
+                menu_item(ui, acts, icons::SCALES, tr!("Mit anderer Hälfte vergleichen", "Compare with other side"), "", Act::Compare);
             }
             if self.archives.keys().any(|c| d.starts_with(c)) {
-                menu_item(ui, acts, icons::FLOPPY_DISK, "Änderungen ins Archiv schreiben", "", Act::Repack);
+                menu_item(ui, acts, icons::FLOPPY_DISK, tr!("Änderungen ins Archiv schreiben", "Write changes to archive"), "", Act::Repack);
             }
-            menu_item(ui, acts, icons::INFO, "Eigenschaften", "Alt+Enter", Act::Properties);
+            menu_item(ui, acts, icons::INFO, tr!("Eigenschaften", "Properties"), tr!("Alt+Enter", "Alt+Enter"), Act::Properties);
             ui.separator();
         }
-        menu_item(ui, acts, icons::CHECK_SQUARE, "Alles auswählen", "Strg+A", Act::SelectAll);
-        menu_item(ui, acts, icons::ARROWS_CLOCKWISE, "Aktualisieren", "F5", Act::Refresh);
+        menu_item(ui, acts, icons::CHECK_SQUARE, tr!("Alles auswählen", "Select all"), tr!("Strg+A", "Ctrl+A"), Act::SelectAll);
+        menu_item(ui, acts, icons::ARROWS_CLOCKWISE, tr!("Aktualisieren", "Refresh"), "F5", Act::Refresh);
         menu_item(
             ui,
             acts,
             icons::EYE,
-            if self.cfg.show_hidden { "Versteckte ausblenden" } else { "Versteckte anzeigen" },
-            "Strg+H",
+            if self.cfg.show_hidden { tr!("Versteckte ausblenden", "Hide hidden files") } else { tr!("Versteckte anzeigen", "Show hidden files") },
+            tr!("Strg+H", "Ctrl+H"),
             Act::ToggleHidden,
         );
     }
@@ -2856,14 +2915,14 @@ impl App {
             let files = self.visible.len() - dirs;
             let size: u64 = self.visible.iter().filter_map(|&i| list.get(i)).filter(|e| !e.is_dir).map(|e| e.size).sum();
             egui::Grid::new("place-info").num_columns(2).show(ui, |ui| {
-                for (k, v) in [("Ordner", dirs.to_string()), ("Dateien", files.to_string()), ("Größe", fmt_size(size))] {
+                for (k, v) in [(tr!("Ordner", "Folders"), dirs.to_string()), (tr!("Dateien", "Files"), files.to_string()), (tr!("Größe", "Size"), fmt_size(size))] {
                     ui.label(RichText::new(k).color(pal().dim));
                     ui.label(v);
                     ui.end_row();
                 }
             });
             ui.add_space(8.0);
-            ui.label(RichText::new("Datei auswählen, um sie hier anzusehen.").small().color(pal().dim));
+            ui.label(RichText::new(tr!("Datei auswählen, um sie hier anzusehen.", "Select a file to preview it here.")).small().color(pal().dim));
             return;
         };
         let v = self.preview.as_ref().filter(|v| v.path == e.path);
@@ -2889,19 +2948,19 @@ impl App {
                 ui.label(val);
                 ui.end_row();
             };
-            line("Art", if e.is_dir { "Ordner".into() } else { e.ext().to_uppercase() });
+            line(tr!("Art", "Kind"), if e.is_dir { tr!("Ordner", "Folder").into() } else { e.ext().to_uppercase() });
             if !e.is_dir {
-                line("Größe", fmt_size(e.size));
+                line(tr!("Größe", "Size"), fmt_size(e.size));
             }
-            line("Geändert", fmt_time(e.modified));
+            line(tr!("Geändert", "Modified"), fmt_time(e.modified));
             if let Some((w, h)) = v.and_then(|v| v.dims) {
-                line("Abmessungen", format!("{w} × {h}"));
+                line(tr!("Abmessungen", "Dimensions"), format!("{w} × {h}"));
             }
             if let Some(m) = v.and_then(|v| v.mode) {
-                line("Rechte", mode_str(m));
+                line(tr!("Rechte", "Permissions"), mode_str(m));
             }
             if sel.len() > 1 {
-                line("Auswahl", format!("{} Elemente", sel.len()));
+                line(tr!("Auswahl", "Selection"), format!("{} Elemente", sel.len()));
             }
         });
         if let Some(t) = v.and_then(|v| v.text.as_ref()) {
@@ -2912,7 +2971,7 @@ impl App {
         }
         if big {
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                ui.label(RichText::new("Pfeiltasten blättern · Leertaste oder Esc schließen").color(pal().dim));
+                ui.label(RichText::new(tr!("Pfeiltasten blättern · Leertaste oder Esc schließen", "Arrow keys browse · Space or Esc closes")).color(pal().dim));
             });
         }
     }
@@ -2920,12 +2979,12 @@ impl App {
     fn filter_bar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let Some(f) = &mut self.filter else { return };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(ic(icons::FUNNEL, "Filter:")).color(pal().dim));
-            let r = ui.add(egui::TextEdit::singleline(f).id(egui::Id::unique("filter")).hint_text("Teil des Namens").desired_width(260.0));
+            ui.label(RichText::new(ic(icons::FUNNEL, tr!("Filter:", "Filter:"))).color(pal().dim));
+            let r = ui.add(egui::TextEdit::singleline(f).id(egui::Id::unique("filter")).hint_text(tr!("Teil des Namens", "Part of the name")).desired_width(260.0));
             if r.changed() {
                 self.dirty = true;
             }
-            if tool_button(ui, icons::X, false, true, "Filter schließen (Strg+I)").clicked() {
+            if tool_button(ui, icons::X, false, true, tr!("Filter schließen (Strg+I)", "Close filter (Ctrl+I)")).clicked() {
                 acts.push(Act::ToggleFilter);
             }
         });
@@ -2935,13 +2994,13 @@ impl App {
         ui.horizontal(|ui| {
             let sel = self.selected();
             let n = self.visible.len();
-            ui.label(RichText::new(format!("{n} {}", if n == 1 { "Element" } else { "Elemente" })).color(pal().dim));
+            ui.label(RichText::new(format!("{n} {}", if n == 1 { tr!("Element", "item") } else { tr!("Elemente", "items") })).color(pal().dim));
             if !sel.is_empty() {
                 let size: u64 = sel.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
-                ui.label(RichText::new(format!("· {} ausgewählt ({})", sel.len(), fmt_size(size))).color(pal().dim));
+                ui.label(RichText::new(trf!("· {} ausgewählt ({})", "· {} selected ({})", sel.len(), fmt_size(size))).color(pal().dim));
             }
             if let Some(s) = &self.search {
-                let more = if s.done() { "" } else { " – suche …" };
+                let more = if s.done() { "" } else { tr!(" – suche …", " – searching …") };
                 ui.label(RichText::new(format!("· {} Treffer{more}", self.hits.len())).color(pal().accent));
             }
             if let Some(pr) = self.ops.first() {
@@ -2951,7 +3010,7 @@ impl App {
                     let text = format!("{} / {}", fmt_size(done), fmt_size(total));
                     ui.add(egui::ProgressBar::new(f).desired_width(220.0).text(text));
                 }
-                if ui.small_button(ic(icons::X, "Abbrechen")).on_hover_text("Nach der aktuellen Datei abbrechen").clicked() {
+                if ui.small_button(ic(icons::X, tr!("Abbrechen", "Cancel"))).on_hover_text(tr!("Nach der aktuellen Datei abbrechen", "Stop after the current file")).clicked() {
                     pr.cancel.store(true, Relaxed);
                 }
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -2968,15 +3027,28 @@ impl App {
         });
     }
 
+    /// Verlässt ein Ziehen das Fenster, übernimmt der Compositor: Ablegen geht dann in jedem Programm
+    fn drag_out(&self, ctx: &egui::Context) {
+        let (Some(dnd), Some(p)) = (&self.dnd, egui::DragAndDrop::payload::<DragPaths>(ctx)) else { return };
+        let outside = ctx.input(|i| i.pointer.latest_pos()).is_none_or(|pos| !ctx.content_rect().shrink(2.0).contains(pos));
+        if outside && ctx.input(|i| i.pointer.primary_down()) {
+            egui::DragAndDrop::clear_payload(ctx);
+            dnd.start(&p.0);
+        }
+    }
+
     fn drag_overlay(&self, ctx: &egui::Context) {
         let external = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let text = match egui::DragAndDrop::payload::<DragPaths>(ctx) {
             Some(p) => {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 let copy = ctx.input(|i| i.modifiers.command);
-                format!("{} Element(e) {}", p.0.len(), if copy { "kopieren" } else { "verschieben  (Strg = kopieren)" })
+                match (p.0.len(), copy) {
+                    (n, true) => trf!("{n} Element(e) kopieren", "Copy {n} item(s)"),
+                    (n, false) => trf!("{n} Element(e) verschieben  (Strg = kopieren)", "Move {n} item(s)  (Ctrl = copy)"),
+                }
             }
-            None if external && self.cur_dir().is_some() => "Hier ablegen zum Kopieren".into(),
+            None if external && self.cur_dir().is_some() => tr!("Hier ablegen zum Kopieren", "Drop here to copy").into(),
             None => return,
         };
         let Some(pos) = ctx.pointer_hover_pos().or(ctx.pointer_interact_pos()) else { return };
@@ -2991,40 +3063,40 @@ impl App {
         let Some(d) = &mut self.dialog else { return };
         let count = |p: &[PathBuf]| match p {
             [one] => format!("„{}“", one.file_name().unwrap_or_default().to_string_lossy()),
-            _ => format!("{} Elemente", p.len()),
+            _ => trf!("{} Elemente", "{} items", p.len()),
         };
         // (Titel, Frage bei Rückfragen, Text des OK-Knopfs)
         let (title, question, ok_label) = match &d.kind {
-            DialogKind::Rename(_) => ("Umbenennen", None, "OK"),
-            DialogKind::NewFolder(_) => ("Neuer Ordner", None, "OK"),
-            DialogKind::NewTag(_) => ("Neuer Tag", None, "Anlegen"),
-            DialogKind::RenameTag(_) => ("Tag umbenennen", None, "OK"),
-            DialogKind::Connect => ("Mit Server verbinden", None, "Verbinden"),
+            DialogKind::Rename(_) => (tr!("Umbenennen", "Rename"), None, "OK"),
+            DialogKind::NewFolder(_) => (tr!("Neuer Ordner", "New Folder"), None, "OK"),
+            DialogKind::NewTag(_) => (tr!("Neuer Tag", "New tag"), None, tr!("Anlegen", "Create")),
+            DialogKind::RenameTag(_) => (tr!("Tag umbenennen", "Rename tag"), None, "OK"),
+            DialogKind::Connect => (tr!("Mit Server verbinden", "Connect to server"), None, tr!("Verbinden", "Connect")),
             DialogKind::Trash(p) => {
-                ("In den Papierkorb", Some(format!("{} in den Papierkorb verschieben?", count(p))), "In den Papierkorb")
+                (tr!("In den Papierkorb", "Move to trash"), Some(trf!("{} in den Papierkorb verschieben?", "Move {} to the trash?", count(p))), tr!("In den Papierkorb", "Move to trash"))
             }
             DialogKind::Delete(p) => (
-                "Endgültig löschen",
-                Some(format!("{} endgültig löschen?\nDas kann nicht rückgängig gemacht werden.", count(p))),
-                "Endgültig löschen",
+                tr!("Endgültig löschen", "Delete permanently"),
+                Some(trf!("{} endgültig löschen?\nDas kann nicht rückgängig gemacht werden.", "Permanently delete {}?\nThis cannot be undone.", count(p))),
+                tr!("Endgültig löschen", "Delete permanently"),
             ),
             DialogKind::Conflict(_, _, _, n) => (
-                "Dateien existieren schon",
-                Some(format!("{n} Element(e) gibt es im Ziel schon. Was soll passieren?")),
+                tr!("Dateien existieren schon", "Files already exist"),
+                Some(trf!("{n} Element(e) gibt es im Ziel schon. Was soll passieren?", "{n} item(s) already exist in the target. What should happen?")),
                 "",
             ),
             DialogKind::SaveArchive(_, a, _) => (
-                "Archiv geändert",
-                Some(format!(
-                    "In „{}“ wurde etwas geändert.\nÄnderungen ins Archiv schreiben? Die alte Fassung kommt in den Papierkorb.",
+                tr!("Archiv geändert", "Archive changed"),
+                Some(trf!(
+                    "In „{}“ wurde etwas geändert.\nÄnderungen ins Archiv schreiben? Die alte Fassung kommt in den Papierkorb.", "Something was changed in “{}”.\nWrite the changes to the archive? The old version goes to the trash.",
                     a.file_name().unwrap_or_default().to_string_lossy()
                 )),
-                "Speichern",
+                tr!("Speichern", "Save"),
             ),
             DialogKind::DeleteTag(t) => (
-                "Tag löschen",
-                Some(format!("Tag „{t}“ löschen? Er wird von {} Element(en) entfernt,\ndie Dateien selbst bleiben erhalten.", self.tags.count(t))),
-                "Tag löschen",
+                tr!("Tag löschen", "Delete tag"),
+                Some(trf!("Tag „{t}“ löschen? Er wird von {} Element(en) entfernt,\ndie Dateien selbst bleiben erhalten.", "Delete tag “{t}”? It will be removed from {} item(s);\nthe files themselves are kept.", self.tags.count(t))),
+                tr!("Tag löschen", "Delete tag"),
             ),
         };
         let danger = matches!(d.kind, DialogKind::Delete(_));
@@ -3044,7 +3116,7 @@ impl App {
                     }
                     None => {
                         if matches!(d.kind, DialogKind::Connect) {
-                            ui.label(RichText::new("z. B. smb://nas/freigabe, sftp://user@server/ oder ftp://fritz.box/\nAnmeldedaten fragt KDE bei Bedarf ab.").color(pal().dim));
+                            ui.label(RichText::new(tr!("z. B. smb://nas/freigabe, sftp://user@server/ oder ftp://fritz.box/\nAnmeldedaten fragt KDE bei Bedarf ab.", "e.g. smb://nas/share, sftp://user@server/ or ftp://fritz.box/\nKDE asks for credentials when needed.")).color(pal().dim));
                         }
                         let r = ui.add(egui::TextEdit::singleline(&mut d.text).desired_width(320.0));
                         if d.focus {
@@ -3061,15 +3133,15 @@ impl App {
                     if conflict {
                         ok = false; // Enter wählt hier nichts aus
                         for (label, m) in [
-                            ("Beide behalten", fsops::OnConflict::Rename),
-                            ("Ersetzen", fsops::OnConflict::Replace),
-                            ("Überspringen", fsops::OnConflict::Skip),
+                            (tr!("Beide behalten", "Keep both"), fsops::OnConflict::Rename),
+                            (tr!("Ersetzen", "Replace"), fsops::OnConflict::Replace),
+                            (tr!("Überspringen", "Skip"), fsops::OnConflict::Skip),
                         ] {
                             if ui.button(label).clicked() {
                                 choice = Some(m);
                             }
                         }
-                        cancel |= ui.button("Abbrechen").clicked();
+                        cancel |= ui.button(tr!("Abbrechen", "Cancel")).clicked();
                         return;
                     }
                     let b = if danger {
@@ -3078,7 +3150,7 @@ impl App {
                         egui::Button::new(ok_label)
                     };
                     ok |= ui.add(b).clicked();
-                    cancel |= ui.button(if save_arch { "Nicht speichern" } else { "Abbrechen" }).clicked();
+                    cancel |= ui.button(if save_arch { tr!("Nicht speichern", "Don't save") } else { tr!("Abbrechen", "Cancel") }).clicked();
                 });
             });
         if let (Some(m), Some(Dialog { kind: DialogKind::Conflict(srcs, dir, cut, _), .. })) = (choice, &self.dialog) {
@@ -3108,7 +3180,7 @@ impl App {
             }
             DialogKind::SaveArchive(c, a, close) => {
                 if !close {
-                    return self.spawn_op("Archiv schreiben", move || fsops::repack(&c, &a));
+                    return self.spawn_op(tr!("Archiv schreiben", "Writing archive"), move || fsops::repack(&c, &a));
                 }
                 // vor dem Beenden: hier warten, ein Hintergrund-Thread stürbe mit dem Programm
                 let r = fsops::repack(&c, &a);
@@ -3121,11 +3193,11 @@ impl App {
             }
             DialogKind::Trash(p) => {
                 self.sel.clear();
-                return self.spawn_op("Papierkorb", move || fsops::trash(p));
+                return self.spawn_op(tr!("Papierkorb", "Trash"), move || fsops::trash(p));
             }
             DialogKind::Delete(p) => {
                 self.sel.clear();
-                return self.spawn_op("Löschen", move || fsops::delete(p));
+                return self.spawn_op(tr!("Löschen", "Deleting"), move || fsops::delete(p));
             }
             DialogKind::DeleteTag(t) => {
                 self.tags.delete_tag(&t);
@@ -3140,13 +3212,13 @@ impl App {
                 return;
             }
             DialogKind::NewTag(_) | DialogKind::RenameTag(_) if name.is_empty() => {
-                self.status = "⚠ Tag-Name fehlt".into();
+                self.status = tr!("⚠ Tag-Name fehlt", "⚠ Tag name missing").into();
                 return;
             }
             DialogKind::NewTag(_) | DialogKind::RenameTag(_)
                 if self.tags.defs.iter().any(|t| t.name == name) && !matches!(&d.kind, DialogKind::RenameTag(o) if o == name) =>
             {
-                self.status = format!("⚠ Tag „{name}“ gibt es schon");
+                self.status = trf!("⚠ Tag „{name}“ gibt es schon", "⚠ Tag “{name}” already exists");
                 return;
             }
             DialogKind::NewTag(paths) => {
@@ -3173,7 +3245,7 @@ impl App {
             _ => {}
         }
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-            self.status = "⚠ Ungültiger Name".into();
+            self.status = tr!("⚠ Ungültiger Name", "⚠ Invalid name").into();
             return;
         }
         let r = match &d.kind {
@@ -3183,7 +3255,7 @@ impl App {
                     return;
                 }
                 if to.symlink_metadata().is_ok() {
-                    self.status = format!("⚠ „{name}“ existiert bereits");
+                    self.status = trf!("⚠ „{name}“ existiert bereits", "⚠ “{name}” already exists");
                     return;
                 }
                 fs::rename(p, &to).map(|_| {
@@ -3218,7 +3290,7 @@ impl App {
         let mut status = None;
         let mut hash_req = false;
         let name = pr.path.file_name().map_or(pr.path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-        egui::Window::new(format!("Eigenschaften von {name}")).id(egui::Id::unique("props")).open(&mut open).default_width(420.0).show(ctx, |ui| {
+        egui::Window::new(trf!("Eigenschaften von {name}", "Properties of {name}")).id(egui::Id::unique("props")).open(&mut open).default_width(420.0).show(ctx, |ui| {
             let meta = fs::metadata(&pr.path).ok();
             egui::Grid::new("props-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 let mut line = |k: &str, v: String| {
@@ -3226,29 +3298,29 @@ impl App {
                     ui.add(egui::Label::new(v).wrap());
                     ui.end_row();
                 };
-                line("Ort", pr.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()));
+                line(tr!("Ort", "Location"), pr.path.parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()));
                 if let Some(l) = &pr.link {
-                    line("Verknüpfung auf", l.to_string_lossy().into_owned());
+                    line(tr!("Verknüpfung auf", "Link to"), l.to_string_lossy().into_owned());
                 }
                 let size = match (&pr.usage, pr.is_dir) {
                     (Some((t, f, _)), true) => format!("{} ({f} Dateien)", fmt_size(*t)),
-                    (None, true) => "wird berechnet …".into(),
+                    (None, true) => tr!("wird berechnet …", "calculating …").into(),
                     _ => fmt_size(meta.as_ref().map_or(0, |m| m.len())),
                 };
-                line("Größe", size);
-                line("Geändert", fmt_time(meta.as_ref().and_then(|m| m.modified().ok())));
-                line("Besitzer", pr.owner.clone());
+                line(tr!("Größe", "Size"), size);
+                line(tr!("Geändert", "Modified"), fmt_time(meta.as_ref().and_then(|m| m.modified().ok())));
+                line(tr!("Besitzer", "Owner"), pr.owner.clone());
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("Rechte").strong());
+            ui.label(RichText::new(tr!("Rechte", "Permissions")).strong());
             let mut mode = pr.mode;
             egui::Grid::new("perm").num_columns(4).show(ui, |ui| {
                 ui.label("");
-                for h in ["Lesen", "Schreiben", "Ausführen"] {
+                for h in [tr!("Lesen", "Read"), tr!("Schreiben", "Write"), tr!("Ausführen", "Execute")] {
                     ui.label(RichText::new(h).color(pal().dim));
                 }
                 ui.end_row();
-                for (row, who) in ["Besitzer", "Gruppe", "Andere"].iter().enumerate() {
+                for (row, who) in [tr!("Besitzer", "Owner"), tr!("Gruppe", "Group"), tr!("Andere", "Others")].iter().enumerate() {
                     ui.label(*who);
                     for col in 0..3 {
                         let bit = 0o400 >> (row * 3 + col);
@@ -3270,7 +3342,7 @@ impl App {
             if pr.is_dir {
                 if let Some((total, _, parts)) = &pr.usage {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Speicherbelegung").strong());
+                    ui.label(RichText::new(tr!("Speicherbelegung", "Disk usage")).strong());
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         for (n, sz) in parts.iter().take(30) {
                             let f = if *total > 0 { *sz as f32 / *total as f32 } else { 0.0 };
@@ -3288,13 +3360,13 @@ impl App {
                     Some(Ok(h)) => {
                         ui.add(egui::Label::new(RichText::new(h).monospace().size(T_SMALL)).wrap().selectable(true));
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut pr.compare).hint_text("Vergleichen mit …").desired_width(300.0));
+                            ui.add(egui::TextEdit::singleline(&mut pr.compare).hint_text(tr!("Vergleichen mit …", "Compare with …")).desired_width(300.0));
                             let c = pr.compare.trim().to_lowercase();
                             if !c.is_empty() {
                                 if c == *h {
-                                    ui.label(RichText::new(ic(icons::CHECK_CIRCLE, "gleich")).color(pal().success()));
+                                    ui.label(RichText::new(ic(icons::CHECK_CIRCLE, tr!("gleich", "match"))).color(pal().success()));
                                 } else {
-                                    ui.label(RichText::new(ic(icons::X_CIRCLE, "verschieden")).color(pal().danger()));
+                                    ui.label(RichText::new(ic(icons::X_CIRCLE, tr!("verschieden", "differ"))).color(pal().danger()));
                                 }
                             }
                         });
@@ -3305,7 +3377,7 @@ impl App {
                     None if pr.hashing => {
                         ui.spinner();
                     }
-                    None => hash_req = ui.button("Berechnen").clicked(),
+                    None => hash_req = ui.button(tr!("Berechnen", "Calculate")).clicked(),
                 }
             }
         });
@@ -3353,22 +3425,22 @@ impl App {
             })
             .collect();
         let n_bad = bad.iter().filter(|x| **x).count();
-        egui::Window::new(format!("{} Elemente umbenennen", b.paths.len())).open(&mut open).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new(trf!("{} Elemente umbenennen", "Rename {} items", b.paths.len())).open(&mut open).default_width(560.0).show(ctx, |ui| {
             egui::Grid::new("bulk").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.label("Suchen");
+                ui.label(tr!("Suchen", "Find"));
                 ui.text_edit_singleline(&mut b.find);
                 ui.end_row();
-                ui.label("Ersetzen durch");
+                ui.label(tr!("Ersetzen durch", "Replace with"));
                 ui.text_edit_singleline(&mut b.replace);
                 ui.end_row();
-                ui.label("Muster");
+                ui.label(tr!("Muster", "Pattern"));
                 ui.text_edit_singleline(&mut b.pattern);
                 ui.end_row();
-                ui.label("Zählen ab");
+                ui.label(tr!("Zählen ab", "Count from"));
                 ui.add(egui::DragValue::new(&mut b.start).range(0..=999_999));
                 ui.end_row();
             });
-            ui.label(RichText::new("{name} = bisheriger Name (ohne Endung), {n} = laufende Nummer; die Endung bleibt.").small().color(pal().dim));
+            ui.label(RichText::new(tr!("{name} = bisheriger Name (ohne Endung), {n} = laufende Nummer; die Endung bleibt.", "{name} = old name (without extension), {n} = running number; the extension stays.")).small().color(pal().dim));
             ui.separator();
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 egui::Grid::new("bulk-prev").num_columns(3).striped(true).show(ui, |ui| {
@@ -3383,9 +3455,9 @@ impl App {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                go = ui.add_enabled(n_bad == 0, egui::Button::new("Umbenennen")).clicked();
+                go = ui.add_enabled(n_bad == 0, egui::Button::new(tr!("Umbenennen", "Rename"))).clicked();
                 if n_bad > 0 {
-                    ui.label(RichText::new(format!("{n_bad} Namen sind doppelt, ungültig oder schon vergeben")).color(pal().danger()));
+                    ui.label(RichText::new(trf!("{n_bad} Namen sind doppelt, ungültig oder schon vergeben", "{n_bad} names are duplicate, invalid or already taken")).color(pal().danger()));
                 }
             });
         });
@@ -3393,7 +3465,7 @@ impl App {
             let pairs: Vec<_> = pairs.into_iter().filter(|(a, b)| a != b).collect();
             self.bulk = None;
             self.sel.clear();
-            self.spawn_op("Umbenennen", move || fsops::rename_all(pairs));
+            self.spawn_op(tr!("Umbenennen", "Rename"), move || fsops::rename_all(pairs));
         } else if !open {
             self.bulk = None;
         }
@@ -3403,26 +3475,26 @@ impl App {
         let Some(d) = &mut self.dups else { return };
         let mut open = true;
         let mut trash = false;
-        egui::Window::new("Duplikate").open(&mut open).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new(tr!("Duplikate", "Duplicates")).open(&mut open).default_width(560.0).show(ctx, |ui| {
             let Some(groups) = &d.groups else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Suche gleiche Dateien …");
+                    ui.label(tr!("Suche gleiche Dateien …", "Looking for identical files …"));
                 });
                 return;
             };
             if groups.is_empty() {
-                ui.label("Keine Duplikate gefunden.");
+                ui.label(tr!("Keine Duplikate gefunden.", "No duplicates found."));
                 return;
             }
             let size = |g: &Vec<PathBuf>| g[0].metadata().map_or(0, |m| m.len());
             let waste: u64 = groups.iter().map(|g| size(g) * (g.len() as u64 - 1)).sum();
-            ui.label(format!("{} Gruppen, {} doppelt belegt", groups.len(), fmt_size(waste)));
+            ui.label(trf!("{} Gruppen, {} doppelt belegt", "{} groups, {} wasted", groups.len(), fmt_size(waste)));
             ui.horizontal(|ui| {
-                if ui.button("In jeder Gruppe alle außer der ersten markieren").clicked() {
+                if ui.button(tr!("In jeder Gruppe alle außer der ersten markieren", "Mark all but the first in each group")).clicked() {
                     d.marked = groups.iter().flat_map(|g| g[1..].iter().cloned()).collect();
                 }
-                if ui.button("Markierung aufheben").clicked() {
+                if ui.button(tr!("Markierung aufheben", "Clear marks")).clicked() {
                     d.marked.clear();
                 }
             });
@@ -3440,7 +3512,7 @@ impl App {
                                     d.marked.remove(p);
                                 }
                             }
-                            if ui.link(p.to_string_lossy()).on_hover_text("Im Ordner anzeigen").clicked() {
+                            if ui.link(p.to_string_lossy()).on_hover_text(tr!("Im Ordner anzeigen", "Show in folder")).clicked() {
                                 if let Some(dir) = p.parent() {
                                     acts.push(Act::Go(Place::Dir(dir.to_path_buf())));
                                     acts.push(Act::Select(p.clone()));
@@ -3452,7 +3524,7 @@ impl App {
                 }
             });
             ui.separator();
-            trash = ui.add_enabled(!d.marked.is_empty(), egui::Button::new(format!("{} markierte in den Papierkorb", d.marked.len()))).clicked();
+            trash = ui.add_enabled(!d.marked.is_empty(), egui::Button::new(trf!("{} markierte in den Papierkorb", "Move {} marked to trash", d.marked.len()))).clicked();
         });
         if trash {
             let paths: Vec<PathBuf> = d.marked.drain().collect();
@@ -3462,7 +3534,7 @@ impl App {
                 }
                 groups.retain(|g| g.len() > 1);
             }
-            self.spawn_op("Papierkorb", move || fsops::trash(paths));
+            self.spawn_op(tr!("Papierkorb", "Trash"), move || fsops::trash(paths));
         } else if !open {
             self.dups = None;
         }
@@ -3478,7 +3550,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             let up = self.split_dir().is_some_and(|d| d.parent().is_some());
-            if tool_button(ui, icons::ARROW_UP, false, up, "Übergeordneter Ordner").clicked() {
+            if tool_button(ui, icons::ARROW_UP, false, up, tr!("Übergeordneter Ordner", "Parent folder")).clicked() {
                 acts.push(Act::SplitUp);
             }
             let title = match &s.tab.place {
@@ -3486,7 +3558,7 @@ impl App {
                 p => place_title(p),
             };
             let r = ui.add(egui::Label::new(RichText::new(title).color(pal().dim)).truncate().sense(Sense::click()));
-            if r.on_hover_text("Klicken: diese Hälfte aktivieren").clicked() {
+            if r.on_hover_text(tr!("Klicken: diese Hälfte aktivieren", "Click: make this side active")).clicked() {
                 acts.push(Act::FocusSplit);
             }
         });
@@ -3537,29 +3609,29 @@ impl App {
         use fsops::Side;
         let Some(c) = &mut self.cmp else { return };
         let (mut open, mut run, mut again) = (true, None, false);
-        egui::Window::new("Ordner vergleichen").open(&mut open).default_width(620.0).show(ctx, |ui| {
-            ui.label(RichText::new(format!("Links:   {}", c.a.display())).color(pal().dim));
-            ui.label(RichText::new(format!("Rechts: {}", c.b.display())).color(pal().dim));
+        egui::Window::new(tr!("Ordner vergleichen", "Compare folders")).open(&mut open).default_width(620.0).show(ctx, |ui| {
+            ui.label(RichText::new(trf!("Links:   {}", "Left:   {}", c.a.display())).color(pal().dim));
+            ui.label(RichText::new(trf!("Rechts: {}", "Right: {}", c.b.display())).color(pal().dim));
             ui.separator();
             let Some(diffs) = &c.diffs else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Vergleiche …");
+                    ui.label(tr!("Vergleiche …", "Comparing …"));
                 });
                 return;
             };
             if diffs.is_empty() {
-                ui.label("Beide Ordner haben denselben Inhalt.");
+                ui.label(tr!("Beide Ordner haben denselben Inhalt.", "Both folders have the same content."));
                 return;
             }
             egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                 for d in diffs {
                     let (txt, col) = match d.side {
-                        Side::NurLinks => (ic(icons::ARROW_RIGHT, "fehlt rechts"), pal().accent),
-                        Side::NurRechts => (ic(icons::ARROW_LEFT, "fehlt links"), pal().accent),
-                        Side::LinksNeuer => (ic(icons::ARROW_RIGHT, "links neuer"), pal().text),
-                        Side::RechtsNeuer => (ic(icons::ARROW_LEFT, "rechts neuer"), pal().text),
-                        Side::Verschieden => (ic(icons::WARNING, "Datei/Ordner"), pal().danger()),
+                        Side::NurLinks => (ic(icons::ARROW_RIGHT, tr!("fehlt rechts", "missing on right")), pal().accent),
+                        Side::NurRechts => (ic(icons::ARROW_LEFT, tr!("fehlt links", "missing on left")), pal().accent),
+                        Side::LinksNeuer => (ic(icons::ARROW_RIGHT, tr!("links neuer", "newer on left")), pal().text),
+                        Side::RechtsNeuer => (ic(icons::ARROW_LEFT, tr!("rechts neuer", "newer on right")), pal().text),
+                        Side::Verschieden => (ic(icons::WARNING, tr!("Datei/Ordner", "file/folder")), pal().danger()),
                     };
                     ui.horizontal(|ui| {
                         let mut on = d.side != Side::Verschieden && !c.off.contains(&d.rel);
@@ -3578,7 +3650,7 @@ impl App {
             });
             ui.separator();
             ui.label(
-                RichText::new("Fehlendes und Neueres wird auf die andere Seite kopiert. Gelöscht wird nichts; überschriebene Dateien kommen in den Papierkorb.")
+                RichText::new(tr!("Fehlendes und Neueres wird auf die andere Seite kopiert. Gelöscht wird nichts; überschriebene Dateien kommen in den Papierkorb.", "Missing and newer items are copied to the other side. Nothing is deleted; overwritten files go to the trash."))
                     .small()
                     .color(pal().dim),
             );
@@ -3594,7 +3666,7 @@ impl App {
                 if ui.add_enabled(!pairs.is_empty(), egui::Button::new(ic(icons::ARROWS_LEFT_RIGHT, &format!("{} abgleichen", pairs.len())))).clicked() {
                     run = Some(pairs);
                 }
-                if ui.button(ic(icons::ARROWS_CLOCKWISE, "Neu vergleichen")).clicked() {
+                if ui.button(ic(icons::ARROWS_CLOCKWISE, tr!("Neu vergleichen", "Compare again"))).clicked() {
                     again = true;
                 }
             });
@@ -3608,7 +3680,7 @@ impl App {
         if let Some(pairs) = run {
             let pr = Arc::new(fsops::Progress::default());
             self.ops.push(pr.clone());
-            self.spawn_op("Abgleichen", move || fsops::sync(pairs, &pr));
+            self.spawn_op(tr!("Abgleichen", "Syncing"), move || fsops::sync(pairs, &pr));
         }
     }
 
@@ -3619,18 +3691,18 @@ impl App {
         let mut open = true;
         let (mut changed, mut run) = (false, false);
         let cur = self.cur_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        egui::Window::new("Automatisierungen").open(&mut open).default_width(580.0).show(ctx, |ui| {
-            ui.label(RichText::new("Regeln sortieren Dateien aus einem Quellordner automatisch ein. Laufende Downloads (.part, .crdownload) und Dateien jünger als 5 s werden übersprungen.").color(pal().dim));
-            changed |= ui.checkbox(&mut self.cfg.auto_rules, "Automatisch alle 10 Sekunden ausführen").changed();
+        egui::Window::new(tr!("Automatisierungen", "Automations")).open(&mut open).default_width(580.0).show(ctx, |ui| {
+            ui.label(RichText::new(tr!("Regeln sortieren Dateien aus einem Quellordner automatisch ein. Laufende Downloads (.part, .crdownload) und Dateien jünger als 5 s werden übersprungen.", "Rules sort files from a source folder automatically. Running downloads (.part, .crdownload) and files younger than 5 s are skipped.")).color(pal().dim));
+            changed |= ui.checkbox(&mut self.cfg.auto_rules, tr!("Automatisch alle 10 Sekunden ausführen", "Run automatically every 10 seconds")).changed();
             ui.add_space(4.0);
             let mut del = None;
             egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
                 for (i, r) in self.cfg.rules.iter_mut().enumerate() {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut r.enabled, "").on_hover_text("Aktiv").changed();
+                            changed |= ui.checkbox(&mut r.enabled, "").on_hover_text(tr!("Aktiv", "Active")).changed();
                             changed |= ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(360.0)).changed();
-                            if tool_button(ui, icons::TRASH, false, true, "Regel löschen").clicked() {
+                            if tool_button(ui, icons::TRASH, false, true, tr!("Regel löschen", "Delete rule")).clicked() {
                                 del = Some(i);
                             }
                         });
@@ -3640,7 +3712,7 @@ impl App {
                                 let mut c = false;
                                 ui.horizontal(|ui| {
                                     c = ui.add(egui::TextEdit::singleline(val).desired_width(330.0)).changed();
-                                    if ui.small_button("Aktueller Ordner").clicked() && !cur.is_empty() {
+                                    if ui.small_button(tr!("Aktueller Ordner", "Current folder")).clicked() && !cur.is_empty() {
                                         *val = cur.clone();
                                         c = true;
                                     }
@@ -3648,14 +3720,14 @@ impl App {
                                 ui.end_row();
                                 c
                             };
-                            changed |= dir_field(ui, "Quellordner", &mut r.source);
-                            ui.label("Dateiendungen");
-                            changed |= ui.add(egui::TextEdit::singleline(&mut r.extensions).hint_text("pdf, jpg  (leer = alle)")).changed();
+                            changed |= dir_field(ui, tr!("Quellordner", "Source folder"), &mut r.source);
+                            ui.label(tr!("Dateiendungen", "File extensions"));
+                            changed |= ui.add(egui::TextEdit::singleline(&mut r.extensions).hint_text(tr!("pdf, jpg  (leer = alle)", "pdf, jpg  (empty = all)"))).changed();
                             ui.end_row();
-                            ui.label("Name enthält");
+                            ui.label(tr!("Name enthält", "Name contains"));
                             changed |= ui.add(egui::TextEdit::singleline(&mut r.name_contains).hint_text("optional, z.B. Rechnung")).changed();
                             ui.end_row();
-                            ui.label("Aktion");
+                            ui.label(tr!("Aktion", "Action"));
                             egui::ComboBox::from_id_salt(("act", i)).selected_text(r.action.label()).show_ui(ui, |ui| {
                                 for a in Action::ALL {
                                     changed |= ui.selectable_value(&mut r.action, a, a.label()).changed();
@@ -3663,7 +3735,7 @@ impl App {
                             });
                             ui.end_row();
                             if r.action == Action::Markieren {
-                                ui.label("Tag");
+                                ui.label(tr!("Tag", "Tag"));
                                 egui::ComboBox::from_id_salt(("tag", i)).selected_text(&r.tag).show_ui(ui, |ui| {
                                     for d in &self.tags.defs {
                                         changed |= ui.selectable_value(&mut r.tag, d.name.clone(), &d.name).changed();
@@ -3671,7 +3743,7 @@ impl App {
                                 });
                                 ui.end_row();
                             } else {
-                                changed |= dir_field(ui, "Zielordner", &mut r.target);
+                                changed |= dir_field(ui, tr!("Zielordner", "Target folder"), &mut r.target);
                             }
                         });
                     });
@@ -3683,11 +3755,11 @@ impl App {
                 changed = true;
             }
             ui.horizontal(|ui| {
-                if ui.button(ic(icons::PLUS, "Neue Regel")).clicked() {
+                if ui.button(ic(icons::PLUS, tr!("Neue Regel", "New rule"))).clicked() {
                     self.cfg.rules.push(store::Rule { source: cur.clone(), ..Default::default() });
                     changed = true;
                 }
-                if ui.button(ic(icons::PLAY, "Jetzt ausführen")).clicked() {
+                if ui.button(ic(icons::PLAY, tr!("Jetzt ausführen", "Run now"))).clicked() {
                     run = true;
                 }
             });
@@ -3716,6 +3788,78 @@ fn sort_simple(v: &mut [Entry]) {
 }
 
 /// Symbolknopf der Werkzeugleiste; `on` = eingeschaltet
+/// Minimieren, Maximieren, Schließen wie in der KDE-Titelleiste (von rechts nach links)
+fn window_buttons(ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let close = egui::Button::new(RichText::new(icons::X).size(ICON)).min_size(BTN).frame_when_inactive(false);
+    let close = ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets.hovered;
+        (w.weak_bg_fill, w.fg_stroke.color) = (pal().danger(), Color32::WHITE);
+        ui.add(close).on_hover_text(tr!("Schließen", "Close"))
+    });
+    if close.inner.clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    let (icon, tip) = if max { (icons::CORNERS_IN, tr!("Wiederherstellen", "Restore")) } else { (icons::CARET_UP, tr!("Maximieren", "Maximize")) };
+    if tool_button(ui, icon, false, true, tip).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+    }
+    if tool_button(ui, icons::CARET_DOWN, false, true, tr!("Minimieren", "Minimize")).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+}
+
+/// Programmlogo für die Titelleiste, einmal geladen und in egui zwischengespeichert
+fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("logo");
+    if let Some(t) = ctx.data(|d| d.get_temp(id)) {
+        return t;
+    }
+    let png = eframe::icon_data::from_png_bytes(include_bytes!("../assets/patina-logo/png/patina-48.png")).expect("eingebettetes Logo");
+    let img = egui::ColorImage::from_rgba_unmultiplied([png.width as usize, png.height as usize], &png.rgba);
+    let t = ctx.load_texture("logo", img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
+/// Fensterecken rund, außer maximiert oder im Vollbild
+fn win_round(ctx: &egui::Context) -> bool {
+    !ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false))
+}
+
+/// Ohne Systemrahmen: Ränder zum Größeziehen und eine feine Kontur ums Fenster
+fn window_frame(ui: &mut Ui) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    let ctx = ui.ctx().clone();
+    if !win_round(&ctx) {
+        return;
+    }
+    let r = ctx.content_rect();
+    ui.painter().rect_stroke(r, R_LARGE, Stroke::new(1.0, pal().line), egui::StrokeKind::Inside);
+    let (e, c) = (5.0, 14.0); // Randbreite, Eckgröße
+    // Ecken zuletzt: in egui gewinnt das zuletzt angemeldete Feld
+    let zones = [
+        (egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + e)), D::North, C::ResizeNorth),
+        (egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y - e), r.max), D::South, C::ResizeSouth),
+        (egui::Rect::from_min_max(r.min, egui::pos2(r.min.x + e, r.max.y)), D::West, C::ResizeWest),
+        (egui::Rect::from_min_max(egui::pos2(r.max.x - e, r.min.y), r.max), D::East, C::ResizeEast),
+        (egui::Rect::from_min_max(r.min, r.min + vec2(c, c)), D::NorthWest, C::ResizeNorthWest),
+        (egui::Rect::from_min_max(egui::pos2(r.max.x - c, r.min.y), egui::pos2(r.max.x, r.min.y + c)), D::NorthEast, C::ResizeNorthEast),
+        (egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y - c), egui::pos2(r.min.x + c, r.max.y)), D::SouthWest, C::ResizeSouthWest),
+        (egui::Rect::from_min_max(r.max - vec2(c, c), r.max), D::SouthEast, C::ResizeSouthEast),
+    ];
+    for (i, (rect, dir, cursor)) in zones.into_iter().enumerate() {
+        let resp = ui.interact(rect, egui::Id::unique(("resize", i)), Sense::drag());
+        if resp.hovered() || resp.dragged() {
+            ctx.set_cursor_icon(cursor);
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+}
+
 fn tool_button(ui: &mut Ui, icon: &str, on: bool, enabled: bool, tip: &str) -> Response {
     let b = egui::Button::new(RichText::new(icon).size(ICON)).min_size(BTN).frame_when_inactive(on).selected(on);
     ui.add_enabled(enabled, b).on_hover_text(tip)
@@ -3832,6 +3976,10 @@ impl eframe::App for App {
         }
     }
 
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4] // durchsichtig, damit die runden Ecken freibleiben
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.sync_zoom(ctx);
@@ -3865,8 +4013,12 @@ impl eframe::App for App {
             self.open_with.borrow_mut().clear(); // beim nächsten Aufklappen neu nachsehen
         }
         let bar = |c: Color32| egui::Frame::new().fill(c).inner_margin(egui::Margin::symmetric(10, 6));
-        egui::Panel::top("top").frame(bar(pal().bar)).show(ui, |ui| self.top(ui, &mut acts));
-        egui::Panel::bottom("status").frame(bar(pal().side)).show(ui, |ui| self.status_bar(ui));
+        // Ober- und Unterleiste reichen bis in die Fensterecken und tragen deren Rundung
+        let r = if win_round(ctx) { R_LARGE.nw } else { 0 };
+        let top = bar(pal().bar).corner_radius(CornerRadius { nw: r, ne: r, sw: 0, se: 0 });
+        let bottom = bar(pal().side).corner_radius(CornerRadius { nw: 0, ne: 0, sw: r, se: r });
+        egui::Panel::top("top").frame(top).show(ui, |ui| self.top(ui, &mut acts));
+        egui::Panel::bottom("status").frame(bottom).show(ui, |ui| self.status_bar(ui));
         if self.filter.is_some() {
             // Namensfilter unten über der Statusleiste, wie Dolphins Filterleiste
             egui::Panel::bottom("filterbar").frame(bar(pal().bar)).show(ui, |ui| self.filter_bar(ui, &mut acts));
@@ -3895,6 +4047,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(6, 4)))
             .show(ui, |ui| self.central(ui, &mut acts));
+        window_frame(ui); // nach den Leisten, damit die Ränder Vorrang haben
         if self.quick {
             let size = ctx.content_rect().size() * 0.85;
             let r = egui::Modal::new(egui::Id::unique("quick")).show(ctx, |ui| {
@@ -3907,6 +4060,7 @@ impl eframe::App for App {
             }
         }
         self.scroll_to = None;
+        self.drag_out(ctx);
         self.drag_overlay(ctx);
         self.dialog_ui(ctx);
         self.props_window(ctx);
@@ -3930,6 +4084,8 @@ mod tests {
 
     #[test]
     fn time_and_size_format() {
+        let _g = i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        i18n::set("de");
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000); // 14.11.2023 22:13 UTC
         let s = fmt_time(Some(t));
         assert!(s.starts_with("14.11.2023 ") || s.starts_with("15.11.2023 "), "{s}");

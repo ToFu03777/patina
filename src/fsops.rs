@@ -22,7 +22,7 @@ pub fn run_timeout(cmd: &mut Command, secs: u64) -> io::Result<()> {
         if t.elapsed() > Duration::from_secs(secs) {
             let _ = ch.kill();
             let _ = ch.wait();
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "Zeitüberschreitung"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, tr!("Zeitüberschreitung", "timed out")));
         }
         thread::sleep(Duration::from_millis(15));
     }
@@ -34,7 +34,7 @@ pub fn run_output(cmd: &mut Command, secs: u64) -> Result<String, String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut ch = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
-            format!("{name} ist nicht installiert")
+            trf!("{name} ist nicht installiert", "{name} is not installed")
         } else {
             format!("{name}: {e}")
         }
@@ -55,7 +55,7 @@ pub fn run_output(cmd: &mut Command, secs: u64) -> Result<String, String> {
             Ok(None) if t.elapsed() > Duration::from_secs(secs) => {
                 let _ = ch.kill();
                 let _ = ch.wait();
-                return Err(format!("{name}: Zeitüberschreitung"));
+                return Err(trf!("{name}: Zeitüberschreitung", "{name}: timed out"));
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(format!("{name}: {e}")),
@@ -105,7 +105,7 @@ pub fn sandboxed(prog: &str, input: &Path, writable: &Path) -> Command {
 fn bsdtar(mut c: Command) -> io::Result<()> {
     let o = c.stdin(Stdio::null()).output().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
-            io::Error::other("bsdtar ist nicht installiert (Paket libarchive)")
+            io::Error::other(tr!("bsdtar ist nicht installiert (Paket libarchive)", "bsdtar is not installed (package libarchive)"))
         } else {
             e
         }
@@ -213,8 +213,8 @@ fn size_of(p: &Path) -> u64 {
 
 fn summary(n: usize, verb: &str, errs: &[String]) -> String {
     match errs.first() {
-        None => format!("{n} Element(e) {verb}"),
-        Some(e) => format!("⚠ {n} {verb}, {} Fehler – {e}", errs.len()),
+        None => trf!("{n} Element(e) {verb}", "{n} item(s) {verb}"),
+        Some(e) => trf!("⚠ {n} {verb}, {} Fehler – {e}", "⚠ {n} {verb}, {} errors – {e}", errs.len()),
     }
 }
 
@@ -239,7 +239,7 @@ pub fn unique_dest(dir: &Path, name: &OsStr) -> PathBuf {
 // shortcut: Fortschritt/Abbruch nur zwischen Dateien (fs::copy bleibt schnell, Reflinks auf btrfs); bei Bedarf blockweise kopieren
 pub fn copy_recursive(src: &Path, dst: &Path, pr: &Progress) -> io::Result<()> {
     if pr.cancel.load(Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "abgebrochen"));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, tr!("abgebrochen", "cancelled")));
     }
     let m = fs::symlink_metadata(src)?;
     if m.file_type().is_symlink() {
@@ -300,7 +300,7 @@ pub fn paste(srcs: Vec<PathBuf>, dir: PathBuf, cut: bool, mode: OnConflict, pr: 
             continue; // in denselben Ordner verschieben = nichts tun
         }
         if dir.starts_with(s) {
-            errs.push(format!("{}: Ziel liegt im Quellordner", name.to_string_lossy()));
+            errs.push(trf!("{}: Ziel liegt im Quellordner", "{}: target is inside the source folder", name.to_string_lossy()));
             continue;
         }
         let mut dst = dir.join(name);
@@ -314,7 +314,7 @@ pub fn paste(srcs: Vec<PathBuf>, dir: PathBuf, cut: bool, mode: OnConflict, pr: 
                     continue;
                 }
                 OnConflict::Replace if s.starts_with(&dst) => {
-                    errs.push(format!("{}: Quelle liegt im zu ersetzenden Ordner", name.to_string_lossy()));
+                    errs.push(trf!("{}: Quelle liegt im zu ersetzenden Ordner", "{}: source is inside the folder to be replaced", name.to_string_lossy()));
                     continue;
                 }
                 OnConflict::Replace => {
@@ -338,15 +338,15 @@ pub fn paste(srcs: Vec<PathBuf>, dir: PathBuf, cut: bool, mode: OnConflict, pr: 
             Err(_) if pr.cancel.load(Relaxed) => {
                 // halbe Kopie wegräumen; `dst` war frei, gehört also uns (die Quelle bleibt unberührt)
                 let _ = if dst.is_dir() { fs::remove_dir_all(&dst) } else { fs::remove_file(&dst) };
-                errs.push("abgebrochen".into());
+                errs.push(tr!("abgebrochen", "cancelled").into());
                 break;
             }
             Err(e) => errs.push(format!("{}: {e}", name.to_string_lossy())),
         }
     }
-    d.msg = summary(n, if cut { "verschoben" } else { "kopiert" }, &errs);
+    d.msg = summary(n, if cut { tr!("verschoben", "moved") } else { tr!("kopiert", "copied") }, &errs);
     if skipped > 0 {
-        d.msg += &format!(", {skipped} übersprungen");
+        d.msg += &trf!(", {skipped} übersprungen", ", {skipped} skipped");
     }
     d.undo = Some(if cut { Undo::Moved(d.moved.clone()) } else { Undo::Created(created) });
     d
@@ -365,7 +365,7 @@ pub fn spawn_detached(c: &mut Command) -> io::Result<()> {
 
 /// Datei mit dem Standardprogramm öffnen (xdg-open & Co.)
 pub fn open_path(p: &Path) -> io::Result<()> {
-    let mut last = io::Error::new(io::ErrorKind::NotFound, "kein Programm zum Öffnen gefunden (xdg-open)");
+    let mut last = io::Error::new(io::ErrorKind::NotFound, tr!("kein Programm zum Öffnen gefunden (xdg-open)", "no program found to open it (xdg-open)"));
     for mut c in open::commands(p) {
         match spawn_detached(&mut c) {
             Ok(()) => return Ok(()),
@@ -405,7 +405,7 @@ pub fn terminal(dir: &Path, run: &[&OsStr], preferred: &str) -> Result<(), Strin
             Err(e) => return Err(format!("{bin}: {e}")),
         }
     }
-    Err("Kein Terminal gefunden (TERMINAL setzen)".into())
+    Err(tr!("Kein Terminal gefunden (TERMINAL setzen)", "No terminal found (set TERMINAL)").into())
 }
 
 /// Endgültig löschen (ohne Papierkorb). Symlinks werden entfernt, nicht ihr Ziel.
@@ -415,7 +415,7 @@ pub fn delete(paths: Vec<PathBuf>) -> Done {
         let dir = p.symlink_metadata().is_ok_and(|m| m.is_dir());
         let r = if dir { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
         if let Err(e) = r {
-            let msg = format!("⚠ {}: {e} ({} gelöscht)", p.display(), removed.len());
+            let msg = trf!("⚠ {}: {e} ({} gelöscht)", "⚠ {}: {e} ({} deleted)", p.display(), removed.len());
             return Done { msg, removed, ..Done::default() };
         }
         // im Papierkorb auch die zugehörige .trashinfo entfernen
@@ -428,13 +428,13 @@ pub fn delete(paths: Vec<PathBuf>) -> Done {
         }
         removed.push(p);
     }
-    Done { msg: format!("{} Element(e) endgültig gelöscht", removed.len()), removed, ..Done::default() }
+    Done { msg: trf!("{} Element(e) endgültig gelöscht", "{} item(s) permanently deleted", removed.len()), removed, ..Done::default() }
 }
 
 pub fn trash(paths: Vec<PathBuf>) -> Done {
     match trash::delete_all(&paths) {
         Ok(()) => Done {
-            msg: format!("{} Element(e) in den Papierkorb", paths.len()),
+            msg: trf!("{} Element(e) in den Papierkorb", "{} item(s) moved to trash", paths.len()),
             undo: Some(Undo::Trashed(paths.clone())),
             removed: paths,
             ..Done::default()
@@ -453,7 +453,7 @@ fn restore_where(pick: impl Fn(&trash::TrashItem) -> bool) -> Result<usize, Stri
     let items: Vec<_> = trash::os_limited::list().map_err(|e| e.to_string())?.into_iter().filter(|i| pick(i)).collect();
     let n = items.len();
     trash::os_limited::restore_all(items).map_err(|e| match e {
-        trash::Error::RestoreCollision { path, .. } => format!("„{}“ existiert schon", path.display()),
+        trash::Error::RestoreCollision { path, .. } => trf!("„{}“ existiert schon", "“{}” already exists", path.display()),
         e => e.to_string(),
     })?;
     Ok(n)
@@ -479,7 +479,7 @@ pub fn undo(u: Undo) -> Done {
             let mut errs = vec![];
             for (a, b) in v.into_iter().rev() {
                 let r = if a.symlink_metadata().is_ok() {
-                    Err(io::Error::other(format!("{} existiert schon", a.display())))
+                    Err(io::Error::other(trf!("{} existiert schon", "{} already exists", a.display())))
                 } else {
                     move_path(&b, &a, &pr)
                 };
@@ -488,12 +488,12 @@ pub fn undo(u: Undo) -> Done {
                     Err(e) => errs.push(e.to_string()),
                 }
             }
-            d.msg = summary(d.moved.len(), "zurückverschoben", &errs);
+            d.msg = summary(d.moved.len(), tr!("zurückverschoben", "moved back"), &errs);
         }
         Undo::Created(v) => {
             d = trash(v);
             d.undo = None;
-            d.msg = format!("Rückgängig: {}", d.msg);
+            d.msg = trf!("Rückgängig: {}", "Undone: {}", d.msg);
         }
         Undo::Trashed(v) => {
             // je Pfad nur den zuletzt gelöschten Eintrag (gleichnamige ältere bleiben im Papierkorb)
@@ -606,7 +606,7 @@ pub fn group_name(gid: u32) -> String {
 
 pub fn sha256(p: &Path) -> Result<String, String> {
     let out = run_output(Command::new("sha256sum").arg("--").arg(p), 600)?;
-    out.split_whitespace().next().map(str::to_string).ok_or_else(|| "sha256sum: keine Ausgabe".into())
+    out.split_whitespace().next().map(str::to_string).ok_or_else(|| tr!("sha256sum: keine Ausgabe", "sha256sum: no output").into())
 }
 
 /// Gruppen gleicher Dateien unter `dir` (gleiche Größe, dann gleicher Inhalt); leere Dateien zählen nicht
@@ -704,7 +704,7 @@ pub fn rename_all(pairs: Vec<(PathBuf, PathBuf)>) -> Done {
     for (i, t) in parked {
         let (a, b) = &pairs[i];
         let r = if b.symlink_metadata().is_ok() {
-            Err(io::Error::other(format!("„{}“ existiert schon", b.display())))
+            Err(io::Error::other(trf!("„{}“ existiert schon", "“{}” already exists", b.display())))
         } else {
             fs::rename(&t, b)
         };
@@ -716,7 +716,7 @@ pub fn rename_all(pairs: Vec<(PathBuf, PathBuf)>) -> Done {
             }
         }
     }
-    Done { msg: summary(moved.len(), "umbenannt", &errs), undo: Some(Undo::Moved(moved.clone())), moved, ..Done::default() }
+    Done { msg: summary(moved.len(), tr!("umbenannt", "renamed"), &errs), undo: Some(Undo::Moved(moved.clone())), moved, ..Done::default() }
 }
 
 /// Neuer Name beim Massen-Umbenennen: Suchen/Ersetzen im Namen ohne Endung, dann Muster mit {name} und {n}
@@ -758,10 +758,10 @@ pub fn pack(paths: Vec<PathBuf>, dest: PathBuf, ext: &str) -> Done {
         _ => pack_bsdtar(&paths, &dest),
     };
     match r {
-        Ok(()) => Done { msg: format!("Archiv erstellt: {}", dest.display()), ..Done::default() },
+        Ok(()) => Done { msg: trf!("Archiv erstellt: {}", "Archive created: {}", dest.display()), ..Done::default() },
         Err(e) => {
             let _ = fs::remove_file(&dest); // kein halbes Archiv liegen lassen
-            Done { msg: format!("⚠ Packen fehlgeschlagen: {e}"), ..Done::default() }
+            Done { msg: trf!("⚠ Packen fehlgeschlagen: {e}", "⚠ Packing failed: {e}"), ..Done::default() }
         }
     }
 }
@@ -831,13 +831,13 @@ pub fn unpack(archive: PathBuf) -> Done {
     let lname = name.to_lowercase();
     let cut = ARCHIVES.iter().find(|s| lname.ends_with(*s)).map_or(0, |s| s.len());
     let stem = &name[..name.len() - cut];
-    let dest = unique_dest(&dir, OsStr::new(if stem.is_empty() { "entpackt" } else { stem }));
+    let dest = unique_dest(&dir, OsStr::new(if stem.is_empty() { tr!("entpackt", "extracted") } else { stem }));
     let r = fs::create_dir(&dest).and_then(|_| extract(&archive, &dest));
     match r {
-        Ok(()) => Done { msg: format!("Entpackt nach {}", dest.display()), ..Done::default() },
+        Ok(()) => Done { msg: trf!("Entpackt nach {}", "Extracted to {}", dest.display()), ..Done::default() },
         Err(e) => {
             let _ = fs::remove_dir_all(&dest); // nur unser eben angelegter Ordner
-            Done { msg: format!("⚠ Entpacken fehlgeschlagen: {e}"), ..Done::default() }
+            Done { msg: trf!("⚠ Entpacken fehlgeschlagen: {e}", "⚠ Extracting failed: {e}"), ..Done::default() }
         }
     }
 }
@@ -893,11 +893,11 @@ pub fn browse(archive: &Path) -> io::Result<PathBuf> {
 /// Geöffnetes Archiv aus dem Ansichtsordner neu packen. Erst ein neues Archiv daneben bauen,
 /// dann das alte in den Papierkorb und das neue an seinen Platz – geht etwas schief, bleibt das alte heil.
 pub fn repack(dir: &Path, archive: &Path) -> Done {
-    let fail = |m: String| Done { msg: format!("⚠ Archiv nicht geschrieben: {m}"), ..Done::default() };
-    let Some(name) = archive.file_name().map(|n| n.to_string_lossy().into_owned()) else { return fail("kein Dateiname".into()) };
+    let fail = |m: String| Done { msg: trf!("⚠ Archiv nicht geschrieben: {m}", "⚠ Archive not written: {m}"), ..Done::default() };
+    let Some(name) = archive.file_name().map(|n| n.to_string_lossy().into_owned()) else { return fail(tr!("kein Dateiname", "no file name").into()) };
     let l = name.to_lowercase();
     if [".rar", ".iso"].iter().any(|e| l.ends_with(e)) {
-        return fail("dieses Format kann Patina nur lesen".into());
+        return fail(tr!("dieses Format kann Patina nur lesen", "Patina can only read this format").into());
     }
     let ext = if l.ends_with(".zip") {
         "zip"
@@ -922,8 +922,8 @@ pub fn repack(dir: &Path, archive: &Path) -> Done {
         return fail(e.to_string());
     }
     match fs::rename(&tmp, archive) {
-        Ok(()) => Done { msg: format!("{name} gespeichert (alte Fassung liegt im Papierkorb)"), ..Done::default() },
-        Err(e) => fail(format!("{e} – das neue Archiv liegt unter {}", tmp.display())),
+        Ok(()) => Done { msg: trf!("{name} gespeichert (alte Fassung liegt im Papierkorb)", "{name} saved (old version is in the trash)"), ..Done::default() },
+        Err(e) => fail(trf!("{e} – das neue Archiv liegt unter {}", "{e} – the new archive is at {}", tmp.display())),
     }
 }
 
@@ -1035,13 +1035,13 @@ pub fn sync(pairs: Vec<(PathBuf, PathBuf)>, pr: &Progress) -> Done {
             Err(_) if pr.cancel.load(Relaxed) => {
                 // `d` war frei (oder ist jetzt im Papierkorb), was dort liegt, ist unsere halbe Kopie
                 let _ = if d.is_dir() { fs::remove_dir_all(&d) } else { fs::remove_file(&d) };
-                errs.push("abgebrochen".into());
+                errs.push(tr!("abgebrochen", "cancelled").into());
                 break;
             }
             Err(e) => errs.push(format!("{name}: {e}")),
         }
     }
-    Done { msg: summary(n, "abgeglichen", &errs), undo: Some(Undo::Created(created)), ..Done::default() }
+    Done { msg: summary(n, tr!("abgeglichen", "synced"), &errs), undo: Some(Undo::Created(created)), ..Done::default() }
 }
 
 // ---------- Automatisierung ----------
@@ -1072,11 +1072,11 @@ pub fn run_rules(rules: &[Rule]) -> RuleOutcome {
         let src = expand(&r.source);
         let dst = expand(&r.target);
         if r.action != Action::Markieren && (r.target.trim().is_empty() || same_dir(&src, &dst)) {
-            o.errors.push(format!("{}: Zielordner fehlt oder ist gleich Quelle", r.name));
+            o.errors.push(trf!("{}: Zielordner fehlt oder ist gleich Quelle", "{}: target folder missing or same as source", r.name));
             continue;
         }
         let Ok(rd) = fs::read_dir(&src) else {
-            o.errors.push(format!("{}: Quellordner nicht lesbar", r.name));
+            o.errors.push(trf!("{}: Quellordner nicht lesbar", "{}: source folder not readable", r.name));
             continue;
         };
         for e in rd.flatten() {
@@ -1135,6 +1135,8 @@ mod tests {
 
     #[test]
     fn paste_into_itself_is_refused() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set("de");
         let d = tmp("self");
         fs::create_dir(d.join("sub")).unwrap();
         let r = paste(vec![d.clone()], d.join("sub"), false, OnConflict::Rename, &Progress::default());
@@ -1163,6 +1165,8 @@ mod tests {
 
     #[test]
     fn paste_conflicts_and_undo() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set("de");
         let d = tmp("conflict");
         let (a, b) = (d.join("a"), d.join("b"));
         fs::create_dir_all(&a).unwrap();
