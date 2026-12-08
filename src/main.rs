@@ -2,6 +2,7 @@
 #[macro_use]
 mod i18n;
 mod dnd;
+mod index;
 mod apps;
 mod devices;
 mod docs;
@@ -533,6 +534,8 @@ struct App {
     win_title: String,
     /// Ziehen in andere Programme (nur unter Wayland)
     dnd: Option<dnd::Dnd>,
+    index: index::Shared,
+    index_on: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -657,8 +660,11 @@ impl App {
             .or_else(|| Some(store::expand(&cfg.start_dir)).filter(|_| !cfg.start_dir.trim().is_empty()))
             .filter(|p| p.is_dir())
             .unwrap_or(home);
+        let index_on = Arc::new(std::sync::atomic::AtomicBool::new(cfg.search_index));
         let mut app = App {
             dnd: dnd::init(cc),
+            index: index::spawn(index_on.clone()),
+            index_on,
             ctx: cc.egui_ctx.clone(),
             cfg,
             tags: {
@@ -1038,7 +1044,7 @@ impl App {
             return;
         }
         let root = self.cur_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
-        self.search = Some(search::start(root, &q, self.cfg.show_hidden, self.ctx.clone()));
+        self.search = Some(search::start(root, &q, self.cfg.show_hidden, self.index.read().unwrap().clone(), self.ctx.clone()));
     }
 
     fn spawn_op(&mut self, label: &str, f: impl FnOnce() -> fsops::Done + Send + 'static) {
@@ -1942,7 +1948,13 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.breadcrumbs(ui, acts));
+                // Pfadleiste leicht abgesetzt, damit sie als Feld erkennbar ist
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    egui::Frame::new().fill(pal().bg).corner_radius(R).inner_margin(egui::Margin::symmetric(4, 0)).show(ui, |ui| {
+                        ui.set_min_size(vec2(ui.available_width(), BTN.y));
+                        self.breadcrumbs(ui, acts)
+                    });
+                });
             });
         });
     }
@@ -2463,6 +2475,13 @@ impl App {
                         }
                     }
                 });
+                ui.end_row();
+                ui.label(tr!("Suchindex", "Search index"));
+                let r = ui.checkbox(&mut self.cfg.search_index, tr!("Namen und Inhalte unter ~ erfassen – Suchen dort antworten sofort", "Index names and contents under ~ – searches there answer instantly"));
+                if r.changed() {
+                    self.index_on.store(self.cfg.search_index, std::sync::atomic::Ordering::Relaxed);
+                    changed = true;
+                }
                 ui.end_row();
                 ui.label(tr!("Terminal", "Terminal"));
                 changed |= ui.add(egui::TextEdit::singleline(&mut self.cfg.terminal).hint_text(tr!("leer = automatisch (konsole, …)", "empty = automatic (konsole, …)")).desired_width(220.0)).changed();

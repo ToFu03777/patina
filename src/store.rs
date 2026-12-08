@@ -343,6 +343,8 @@ pub struct Config {
     pub servers: Vec<String>,
     /// Sprache: "de", "en" oder leer = Systemsprache
     pub lang: String,
+    /// Suchindex unter ~ führen
+    pub search_index: bool,
 }
 
 impl Config {
@@ -377,6 +379,7 @@ impl Default for Config {
             start_dir: String::new(),
             terminal: String::new(),
             lang: String::new(),
+            search_index: true,
             servers: vec![],
             rules: vec![Rule {
                 name: "PDFs aus Downloads einsortieren".into(),

@@ -76,6 +76,8 @@ Die Inhaltssuche findet Text in Textdateien, PDF, docx/xlsx/pptx, odt/ods/odp, E
 Ausgelesener Text und Vorschaubilder liegen in `~/.cache/patina/` (darf jederzeit gelöscht werden).
 Das erste Durchsuchen vieler PDFs dauert länger, danach kommen die Treffer aus dem Cache.
 
+**Suchindex:** Patina erfasst im Hintergrund (niedrige Priorität, Abgleich alle 3 Minuten) Dateinamen unter `~` sowie die Inhalte von Dokumenten und Text-/Code-Dateien, gespeichert in `~/.cache/patina/index`. Suchen dort antworten dann sofort. Versteckte Ordner, andere Laufwerke und Suchen mit eingeblendeten versteckten Dateien laufen weiter live. Abschaltbar unter Einstellungen → Suchindex (der gespeicherte Index wird dann gelöscht).
+
 Das Programm läuft unter XWayland, weil winit unter Wayland keine Dateien von außen annimmt.
 Mit `PATINA_WAYLAND=1` startet es nativ unter Wayland, dann aber ohne Ablegen von außen.
 
